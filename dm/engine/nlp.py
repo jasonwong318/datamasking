@@ -1,0 +1,76 @@
+"""Presidio NlpEngine 建構（中文 spaCy pipeline）。
+
+必須喺 import presidio 之前呼叫 ``dm.offline.harden()``。
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Any
+
+from dm.offline import harden
+
+harden()  # 一定要喺 presidio import 之前
+
+from presidio_analyzer.nlp_engine import NlpEngine, NlpEngineProvider  # noqa: E402
+
+# ---------------------------------------------------------------------------
+# spaCy（OntoNotes 5 標籤）→ Presidio entity type 映射
+#
+# 唔明確寫呢個 mapping，Presidio 就唔會將 spaCy 嘅 ORG / GPE 等標籤
+# 轉成佢自己嘅 entity type，結果就係「乜都揪唔到」。
+# ---------------------------------------------------------------------------
+MODEL_TO_PRESIDIO_ENTITY = {
+    "PERSON": "PERSON",
+    "PER": "PERSON",
+    "ORG": "ORGANIZATION",
+    "NORP": "NRP",
+    "GPE": "LOCATION",
+    "LOC": "LOCATION",
+    "FAC": "LOCATION",
+    "DATE": "DATE_TIME",
+    "TIME": "DATE_TIME",
+    "MONEY": "MONEY",
+    "PERCENT": "PERCENT",
+}
+
+# 呢啲標籤對脫敏冇價值，而且誤報率高（例如「7」被當成 CARDINAL）
+LABELS_TO_IGNORE = [
+    "CARDINAL",
+    "ORDINAL",
+    "QUANTITY",
+    "LANGUAGE",
+    "EVENT",
+    "LAW",
+    "PRODUCT",
+    "WORK_OF_ART",
+]
+
+
+def build_nlp_configuration(model_name: str, language: str = "zh") -> dict[str, Any]:
+    return {
+        "nlp_engine_name": "spacy",
+        "models": [{"lang_code": language, "model_name": model_name}],
+        "ner_model_configuration": {
+            "model_to_presidio_entity_mapping": dict(MODEL_TO_PRESIDIO_ENTITY),
+            "low_score_entity_names": [],
+            "labels_to_ignore": list(LABELS_TO_IGNORE),
+        },
+    }
+
+
+@lru_cache(maxsize=4)
+def create_nlp_engine(model_name: str, language: str = "zh") -> NlpEngine:
+    """建立（並快取）Presidio NlpEngine。載入 trf 要幾秒，所以快取。"""
+    try:
+        return NlpEngineProvider(
+            nlp_configuration=build_nlp_configuration(model_name, language)
+        ).create_engine()
+    except OSError as exc:
+        raise RuntimeError(
+            f"載入唔到 spaCy 模型 {model_name!r}。\n"
+            f"請先執行 ./bootstrap.sh，或手動安裝：\n"
+            f"  pip install https://github.com/explosion/spacy-models/releases/"
+            f"download/{model_name}-3.8.0/{model_name}-3.8.0-py3-none-any.whl\n"
+            f"原始錯誤：{exc}"
+        ) from exc

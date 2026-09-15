@@ -1,0 +1,10 @@
+# ★ Vault 係再識別嘅鑰匙，永遠唔好入 git
+vault/
+output/
+*.db
+
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+demo/fixtures/

@@ -1,0 +1,87 @@
+# ===========================================================================
+# 脫敏工具主設定
+# ===========================================================================
+
+# NER 模型 profile：
+#   light    = zh_core_web_md   （約 100MB，安裝快，無 torch 依賴）
+#   accurate = zh_core_web_trf  （約 2GB，含 transformer，準確率較高）
+profile: light
+
+language: zh
+
+policy:
+  # -----------------------------------------------------------------------
+  # 信心分數門檻
+  #
+  # 風險導向設計：漏脫敏 = 資料外洩事故；過度脫敏 = AI 分析準確度輕微下降。
+  # 兩者代價完全唔對稱，所以預設偏向「寧枉毋縱」。
+  #
+  #   score <  mask_floor            → 當噪音，唔遮
+  #   mask_floor <= score < confident → 照遮，但列入「疑似過度遮蔽」待覆核清單
+  #   score >= confident             → 靜靜遮，唔入清單
+  #
+  # 實測佐證：Presidio 對「+852 9123 4567」只俾 0.40 分。
+  # 如果照原本業界慣用嘅 0.6 門檻，全部電話號碼會漏晒。
+  # -----------------------------------------------------------------------
+  mask_floor: 0.35
+  confident: 0.60
+
+  # 低分（mask_floor ~ confident 之間）實體嘅處理方式：
+  #   mask  = 照遮 + 入覆核清單（預設，風險最低）
+  #   hold  = 保留原文 + 入覆核清單（原文會外洩，唔建議）
+  #   abort = 一有低分項目就唔出檔，逼你先人手覆核
+  low_score_policy: mask
+
+  # 繁體 → 簡體正規化後先做 NER（強烈建議開啟，見 dm/engine/zh_normalize.py）
+  traditional_to_simplified: true
+
+  # 金額脫敏：預設關閉。
+  # 理由：你送文件去雲端 AI 通常就係想做分析性覆核，
+  #       將所有銀碼變成 AMOUNT_001 會令分析完全失效。
+  #       確實需要遮金額先開呢個掣。
+  mask_amounts: false
+
+  # 脫敏完成後重新讀取輸出檔回掃驗證（強烈建議開啟）
+  post_mask_verify: true
+
+# 要偵測嘅 entity type。自訂 recognizer 嘅 entity_type 會自動加入。
+entities:
+  - PERSON
+  - ORGANIZATION
+  - LOCATION
+  - EMAIL_ADDRESS
+  - PHONE_NUMBER
+  - DATE_TIME
+  - IP_ADDRESS
+  - IBAN_CODE
+  - CREDIT_CARD
+  - URL
+
+# 呢啲 entity type 只有喺 policy.mask_amounts = true 先會啟用
+amount_entities:
+  - MONEY
+  - AMOUNT
+
+# 已知會被中文 NER 誤判嘅常見詞（allow list，永不遮蔽）。
+# 實測：繁體文本下「聯絡」「電話」會被 zh_core_web_md 當成 PERSON。
+never_mask:
+  - 聯絡
+  - 联络
+  - 電話
+  - 电话
+  - 傳真
+  - 备注
+  - 備註
+  - 附件
+  - 本公司
+  - 該公司
+  - 贵公司
+  - 貴公司
+  - 內部審計
+  - 内部审计
+  - 審計委員會
+  - 审计委员会
+
+paths:
+  output_dir: output
+  vault_dir: vault

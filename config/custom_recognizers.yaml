@@ -1,0 +1,152 @@
+# ===========================================================================
+# 公司專屬字典 —— 呢個係你日常維護嘅主檔
+# ===========================================================================
+#
+# 兩種寫法：
+#
+#   term_lists  精準名單。直接加名入去就得，唔使識 regex。
+#               適合：供應商／客戶名單、員工姓名花名、部門名稱、廠區地名
+#
+#   patterns    規則式。用 regex 配對有固定格式嘅嘢。
+#               適合：身份證號、統一社會信用代碼、員工編號、合約編號
+#
+# 重要：呢一層嘅優先級**永遠高過** AI 模型嘅猜測。
+#       公司已知事實 > 模型推測。
+#
+# 提示：Presidio 原生嘅 deny_list 對中文係**失效**嘅
+#       （佢生成嘅 regex 要求詞語前後係非文字字元，但中文冇空格分隔）。
+#       本工具自己生成邊界感知 regex 解決咗呢個問題，詳見
+#       dm/engine/recognizers.py 嘅 build_term_regex()。
+#
+# 以下全部係**假資料**，僅供 demo。請換成你公司嘅真實名單。
+# ===========================================================================
+
+term_lists:
+  - entity_type: VENDOR
+    label: 供應商／客戶名單
+    score: 1.0
+    terms:
+      - 鴻運電子有限公司
+      - 鴻運電子
+      - 順昌精密製造（深圳）有限公司
+      - 順昌精密
+      - 永達物流集團
+      - 恒基五金貿易行
+      - Prime Circuit Technology Ltd
+      - Everwin Logistics Co., Ltd
+
+  - entity_type: EMPLOYEE
+    label: 員工姓名及花名
+    score: 1.0
+    terms:
+      # 正式姓名
+      - 陳大文
+      - 李小明
+      - 黃美儀
+      - 周志強
+      - 何嘉欣
+      # 花名／簡稱（訪談記錄最常出現，NER 一定揪唔到）
+      - 阿文
+      - Ming哥
+      - 儀姐
+      - Keith Chow
+      - Kathy Ho
+
+  - entity_type: DEPARTMENT
+    label: 部門名稱
+    score: 0.9
+    terms:
+      - 供應鏈中心
+      - 採購部
+      - 財務共享中心
+      - 品質保證部
+      - 內控合規部
+
+  - entity_type: SITE_NAME
+    label: 廠區地名
+    score: 0.95
+    terms:
+      - 河源
+      - 成都
+      - 越南
+      - Heyuan
+      - Chengdu
+      - Vietnam
+
+patterns:
+  - entity_type: SITE_CODE
+    label: 廠區代號（V1=河源 / V2=成都 / V8=越南）
+    # context 命中會令分數提升，減少「V1」出現喺無關語境時嘅誤報
+    context: [廠, 廠區, 工廠, 厂, 厂区, 基地, site, plant, factory]
+    patterns:
+      - name: site_code
+        # \b 對 CJK 無效，所以用 ASCII lookaround：
+        # 「V1廠區」會中，「V12」唔會被誤配成「V1」
+        regex: '(?<![A-Za-z0-9])V[0-9]{1,2}(?![A-Za-z0-9])'
+        score: 0.75
+
+  - entity_type: HK_ID
+    label: 香港身份證號碼
+    context: [身份證, 身分證, HKID, ID card, 證件號碼]
+    patterns:
+      - name: hkid
+        regex: '(?<![A-Za-z0-9])[A-Z]{1,2}[0-9]{6}\s*[\(（][0-9A][\)）]'
+        score: 0.95
+      - name: hkid_no_bracket
+        regex: '(?<![A-Za-z0-9])[A-Z]{1,2}[0-9]{6}[0-9A](?![A-Za-z0-9])'
+        score: 0.7
+
+  - entity_type: CN_ID
+    label: 中國居民身份證號碼（18 位）
+    context: [身份证, 身份證, 居民身份证, 證件號碼]
+    patterns:
+      - name: cn_id_18
+        regex: '(?<![0-9])[1-9][0-9]{5}(?:19|20)[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[0-9]{3}[0-9Xx](?![0-9])'
+        score: 0.95
+
+  - entity_type: USCC
+    label: 統一社會信用代碼（18 位）
+    context: [統一社會信用代碼, 统一社会信用代码, 營業執照, 营业执照, 信用代码]
+    patterns:
+      - name: uscc_18
+        regex: '(?<![0-9A-Z])[0-9A-HJ-NPQRTUWXY]{2}[0-9]{6}[0-9A-HJ-NPQRTUWXY]{10}(?![0-9A-Z])'
+        score: 0.9
+
+  - entity_type: EMPLOYEE_ID
+    label: 員工編號
+    context: [員工編號, 工號, 员工编号, staff no, employee id]
+    patterns:
+      - name: staff_no
+        regex: '(?<![A-Za-z0-9])(?:EMP|BVX|HR)[-_]?[0-9]{4,6}(?![A-Za-z0-9])'
+        score: 0.85
+
+  - entity_type: CONTRACT_NO
+    label: 合約／採購單編號
+    context: [合約, 合同, 採購單, 采购单, PO, 編號]
+    patterns:
+      - name: contract_no
+        regex: '(?<![A-Za-z0-9])(?:PO|CT|PUR)[-/][0-9]{4}[-/][0-9]{3,6}(?![A-Za-z0-9])'
+        score: 0.85
+
+  - entity_type: BANK_ACCOUNT
+    label: 銀行帳戶號碼
+    context: [銀行, 银行, 帳戶, 账户, 戶口, account, 匯款]
+    patterns:
+      - name: bank_acct
+        regex: '(?<![0-9])[0-9]{3}-[0-9]{6,9}-[0-9]{3}(?![0-9])'
+        score: 0.85
+
+# ---------------------------------------------------------------------------
+# 金額 —— 只有 settings.yaml 嘅 policy.mask_amounts = true 先會啟用
+# ---------------------------------------------------------------------------
+amount_patterns:
+  - entity_type: AMOUNT
+    label: 金額（HKD / RMB / USD）
+    context: [金額, 金额, 港幣, 港币, 人民幣, 人民币, 合計, 合计, 總額, 总额]
+    patterns:
+      - name: currency_amount
+        regex: '(?:HK\$|RMB|CNY|USD|US\$|¥|￥|\$)\s?[0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?(?:\s?(?:萬|万|億|亿|million|M|bn))?'
+        score: 0.8
+      - name: cjk_amount
+        regex: '[0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?\s?(?:萬元|万元|億元|亿元|元人民幣|元人民币|港元|港幣|港币)'
+        score: 0.8
