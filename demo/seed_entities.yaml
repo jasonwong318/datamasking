@@ -1,0 +1,35 @@
+# ===========================================================================
+# Demo 假資料種子
+#
+# 全部係虛構資料，唔涉及任何真實公司或人物。
+# generate_demo.py 會用呢啲種子生成 demo 文件，
+# **同時**輸出 ground truth（每個實體嘅確切字元位置），
+# 令 benchmark 可以自動計 precision / recall，唔使肉眼數。
+# ===========================================================================
+
+employees:
+  - {name: 陳大文, nickname: 阿文,     title: 主任, dept: 內控合規部}
+  - {name: 李小明, nickname: Ming哥,  title: 採購經理, dept: 採購部}
+  - {name: 黃美儀, nickname: 儀姐,     title: 財務總監, dept: 財務共享中心}
+  - {name: 周志強, nickname: Keith Chow, title: 品質主管, dept: 品質保證部}
+  - {name: 何嘉欣, nickname: Kathy Ho, title: 物流專員, dept: 供應鏈中心}
+
+vendors:
+  - {name: 鴻運電子有限公司, short: 鴻運電子, uscc: 91440300MA5EY3XY1K}
+  - {name: 順昌精密製造（深圳）有限公司, short: 順昌精密, uscc: 91440300MA5G7T2P8N}
+  - {name: 永達物流集團,   short: 永達物流, uscc: 91440300MA5H9K4Q2L}
+  - {name: 恒基五金貿易行, short: 恒基五金, uscc: 91440300MA5J2M6R7T}
+
+sites:
+  - {code: V1, place: 河源}
+  - {code: V2, place: 成都}
+  - {code: V8, place: 越南}
+
+identifiers:
+  hkids:    ["A123456(7)", "B987654(3)", "C246810(1)"]
+  staff_ids: ["EMP-10234", "BVX-20567", "HR-30891"]
+  contracts: ["PO-2025-00147", "CT/2025/0892", "PUR-2025-01033"]
+  phones:    ["9123 4567", "91234567", "13812345678", "(852) 2345 6789"]
+  emails:    ["lisiuming@hongwan.com.hk", "kathy.ho@wingtat.com.cn",
+              "audit@example-group.com"]
+  banks:     ["012-345678-001", "004-987654-321"]

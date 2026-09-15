@@ -87,7 +87,23 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 # ---------------------------------------------------------------------------
-def _collect_inputs(paths: list[str]) -> list[Path]:
+# 工具自己產生嘅報告，唔應該當成待處理文件
+# （尤其係 review_queue——還原佢等於將待覆核清單反遮蔽返做真名）
+_TOOL_ARTEFACTS = ("processing_log", "review_queue", "mapping_table", "ground_truth")
+
+
+def _is_tool_artefact(path: Path) -> bool:
+    return any(path.stem.startswith(prefix) for prefix in _TOOL_ARTEFACTS)
+
+
+def _collect_inputs(paths: list[str], *, for_mask: bool) -> list[Path]:
+    """展開檔案／目錄清單。
+
+    mask 同 restore 對已脫敏檔嘅取態啱啱相反：
+
+    * ``mask``    —— 要**跳過** ``_masked`` 檔，否則會將代號當成新實體再遮一次
+    * ``restore`` —— ``_masked`` 檔正正就係要處理嘅對象
+    """
     files: list[Path] = []
     for raw in paths:
         p = Path(raw)
@@ -97,8 +113,9 @@ def _collect_inputs(paths: list[str]) -> list[Path]:
                     f for f in p.rglob("*")
                     if f.is_file()
                     and f.suffix.lower() in SUPPORTED_SUFFIXES
-                    and "_masked" not in f.stem
                     and "_restored" not in f.stem
+                    and not (for_mask and "_masked" in f.stem)
+                    and not _is_tool_artefact(f)
                 )
             )
         elif p.is_file():
@@ -146,11 +163,13 @@ def cmd_mask(args: argparse.Namespace) -> int:
     from dm.vault.export import export_mapping_table, resolve_password
 
     settings, recognizers = _load(args)
-    files = _collect_inputs(args.input)
+    files = _collect_inputs(args.input, for_mask=True)
     say = _printer(args.quiet)
 
     say(f"專案 {args.project}  |  profile {settings.profile}（{settings.model_name}）")
-    say(f"載入 NER 模型中…（首次載入 trf 需要幾秒）")
+    say("載入 NER 模型中…"
+        + ("（transformer 模型首次載入需時數秒）"
+           if settings.profile == "accurate" else ""))
 
     vault = Vault(_vault_path(settings, args.project), args.project)
     masker = Masker(settings, recognizers, vault)
@@ -209,7 +228,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
     from dm.vault import Vault
 
     settings, _ = _load(args)
-    files = _collect_inputs(args.input)
+    files = _collect_inputs(args.input, for_mask=False)
     say = _printer(args.quiet)
 
     db = _vault_path(settings, args.project)

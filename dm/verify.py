@@ -76,6 +76,9 @@ _COMMON_PREFIXES = {
     "服務", "服务", "供應", "供应", "採購", "采购", "財務", "财务", "品質",
     "品质", "內控", "内控", "審計", "审计", "物流", "生產", "生产", "精密",
     "製造", "制造", "中心", "部門", "部门", "業務", "业务", "營運", "营运",
+    "內部", "内部", "外部", "總部", "总部", "分公", "本地", "海外", "全球",
+    "現代", "现代", "新興", "新兴", "環球", "环球", "亞洲", "亚洲", "華南",
+    "华南", "華東", "华东", "華北", "华北",
 }
 
 # 只對「專有名詞」類型做簡稱比對。部門名／地名本身就係通用詞，
@@ -110,12 +113,24 @@ def verify_output(
             continue
 
         # --- 層次 1：已知實體殘留 → 硬失敗 ---
-        for term, (pattern, _entity_type) in known.items():
+        for term, (pattern, _entity_type, exact) in known.items():
             match = pattern.search(text)
-            if match:
-                report.leaks.append(
-                    Leak(term, seg.locator, _context(text, match.start(), match.end()))
+            if not match:
+                continue
+            # 保護區（Markdown code block）入面嘅命中：
+            # 精準名單照當洩漏（真名寫喺 ``` 入面一樣會送去雲端 AI），
+            # 但由 regex 或者 vault 推出嚟嘅詞就降級做警告——
+            # 否則程式碼範例入面嘅 ``site_code = "V1"`` 會令成個檔案出唔到。
+            # 呢條界線同 pipeline 決定遮唔遮嗰條係同一條。
+            if seg.is_protected(match.start(), match.end()) and not exact:
+                report.residual_warnings.append(
+                    f"[保護區內殘留] {term!r} @ {seg.locator}"
+                    f"（喺 code block 之類嘅保護區內，已按設定放過）"
                 )
+                continue
+            report.leaks.append(
+                Leak(term, seg.locator, _context(text, match.start(), match.end()))
+            )
 
         # --- 層次 2：啟發式殘留警告 ---
         scrubbed = _CODE_RE.sub(" ", text)
@@ -126,12 +141,19 @@ def verify_output(
                 )
 
         # --- 層次 2b：公司／人名簡稱殘留 ---
+        #
+        # 一個實體會生成幾個長度嘅前綴（「鴻運」「鴻運電」），
+        # 逐個報就會同一件事出幾條警告。改為每個「完整名稱 + 位置」
+        # 只報一次，用最長嗰個命中前綴，訊息先至有用。
+        longest: dict[str, str] = {}
         for prefix, full in prefix_map.items():
-            if prefix in scrubbed:
-                report.residual_warnings.append(
-                    f"[疑似簡稱殘留] {prefix!r} @ {seg.locator} "
-                    f"（可能係已遮蔽嘅 {full!r} 嘅簡稱，建議加入 custom_recognizers.yaml）"
-                )
+            if prefix in scrubbed and len(prefix) > len(longest.get(full, "")):
+                longest[full] = prefix
+        for full, prefix in longest.items():
+            report.residual_warnings.append(
+                f"[疑似簡稱殘留] {prefix!r} @ {seg.locator} "
+                f"（可能係已遮蔽嘅 {full!r} 嘅簡稱，建議加入 custom_recognizers.yaml）"
+            )
 
     # 去重，保持順序
     report.residual_warnings = list(dict.fromkeys(report.residual_warnings))
@@ -140,7 +162,7 @@ def verify_output(
 
 def _known_terms(
     recognizer_config: RecognizerConfig, vault: Vault, settings: Settings
-) -> dict[str, tuple[re.Pattern[str], str]]:
+) -> dict[str, tuple[re.Pattern[str], str, bool]]:
     """所有「絕對唔應該再出現」嘅字串。
 
     來源有兩個：
@@ -150,7 +172,8 @@ def _known_terms(
       所以連 handler 覆蓋唔到嘅新位置都揪得到
     """
     never_mask = {normalize_key(t) for t in settings.never_mask if t}
-    terms: dict[str, str] = {}
+    # term → (entity_type, 係咪來自精準名單)
+    terms: dict[str, tuple[str, bool]] = {}
 
     for spec in recognizer_config.term_lists:
         entity_type = spec.get("entity_type", "")
@@ -158,7 +181,7 @@ def _known_terms(
             t = str(t).strip()
             if t and normalize_key(t) not in never_mask:
                 for variant in term_variants(t):
-                    terms.setdefault(variant, entity_type)
+                    terms[variant] = (entity_type, True)
 
     for entry in vault.entries():
         for form in entry.surface_forms:
@@ -166,17 +189,20 @@ def _known_terms(
             # 太短嘅字串（1 個字）攞嚟做殘留比對會大量誤報
             if len(form) >= 2 and normalize_key(form) not in never_mask:
                 for variant in term_variants(form):
-                    terms.setdefault(variant, entry.entity_type)
+                    terms.setdefault(variant, (entry.entity_type, False))
 
-    return {t: (re.compile(build_term_regex(t)), et) for t, et in terms.items()}
+    return {
+        t: (re.compile(build_term_regex(t)), et, exact)
+        for t, (et, exact) in terms.items()
+    }
 
 
 def _significant_prefixes(
-    known: dict[str, tuple[re.Pattern[str], str]]
+    known: dict[str, tuple[re.Pattern[str], str, bool]]
 ) -> dict[str, str]:
     """由長公司名生成有辨識度嘅簡稱，用嚟揪「全名遮咗但簡稱漏網」。"""
     out: dict[str, str] = {}
-    for term, (_pattern, entity_type) in known.items():
+    for term, (_pattern, entity_type, _exact) in known.items():
         if entity_type not in _PROPER_NOUN_TYPES:
             continue
         if len(term) < 4 or not _is_cjk(term[0]):
