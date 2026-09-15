@@ -1,7 +1,11 @@
 """純文字 handler（.txt / .md）。
 
-Markdown 特別處理：code block 同 inline code 內嘅內容唔應該被當成敏感實體
-（例如變數名 ``user_name``、範例 ``V1`` 參數），所以標記成 protected range。
+Markdown 特別處理：code block 同 inline code 內嘅識別碼唔應該被**誤判**
+成敏感實體（例如變數名 ``user_name``、範例參數 ``V1``），所以標記成
+protected range。
+
+注意保護範圍嘅語意：protected range **只豁免 NER 嘅猜測，唔豁免公司字典**。
+寫喺 ``` 入面嘅真實姓名一樣會隨文件送去雲端 AI，一樣係洩漏，所以照遮。
 """
 
 from __future__ import annotations

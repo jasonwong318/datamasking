@@ -57,6 +57,7 @@ class MaskResult:
     residual_warnings: list[str] = field(default_factory=list)
     aborted: bool = False
     abort_reason: str = ""
+    verify: "object | None" = None
 
     @property
     def ok(self) -> bool:
@@ -91,6 +92,7 @@ class Masker:
         self.settings = settings
         self.policy = settings.policy
         self.vault = vault
+        self.recognizer_config = recognizer_config
         self.analyzer = MaskingAnalyzer(settings, recognizer_config)
         self.anonymizer = AnonymizerEngine()
         # 註冊自訂 deterministic operator（Presidio 官方擴充點）
@@ -110,8 +112,22 @@ class Masker:
         planned: list[tuple[TextSegment, list[Detection]]] = []
         for seg in segments:
             detections = self.analyzer.analyze(seg.text)
-            # 掉走落喺保護區（例如 Markdown code block）嘅偵測
-            detections = [d for d in detections if not seg.is_protected(d.start, d.end)]
+            # 保護區（Markdown code block / inline code）嘅語意：
+            #
+            #   豁免  規則式 regex 同 NER 猜測
+            #         —— code block 入面嘅 ``V1``、``user_name`` 係程式
+            #            識別碼，遮咗會搞爛你貼落去嘅範例程式
+            #   唔豁免 精準名單（term_lists）
+            #         —— 「陳大文」寫喺 ``` 入面一樣會隨文件送去雲端 AI，
+            #            一樣係洩漏，冇得豁免
+            #
+            # 呢條界線同後掃驗證嘅判斷一致：驗證只將精準名單同 vault
+            # 記錄過嘅實體當作硬洩漏，regex 殘留就出警告等你自己睇。
+            detections = [
+                d
+                for d in detections
+                if d.exact_term or not seg.is_protected(d.start, d.end)
+            ]
             if detections:
                 planned.append((seg, detections))
 
@@ -188,6 +204,32 @@ class Masker:
                 f"有 {self.analyzer.degraded_segments} 段文字嘅繁簡轉換退化成逐字模式"
                 f"（品質略降，offset 仍然對齊）"
             )
+
+        formula_cells = getattr(handler, "formula_cells", None)
+        if formula_cells:
+            result.warnings.append(
+                f"有 {len(formula_cells)} 個公式儲存格未處理（改動會爆咗條公式）："
+                f"{', '.join(formula_cells[:8])}"
+                f"{' …' if len(formula_cells) > 8 else ''}"
+            )
+
+        # ---- 後掃驗證：重新由磁碟讀返個輸出檔，獨立掃一次 ----
+        if self.policy.post_mask_verify:
+            from dm.verify import verify_output
+
+            report = verify_output(
+                out, self.settings, self.recognizer_config, self.vault
+            )
+            result.verify = report
+            result.residual_warnings = list(report.residual_warnings)
+            if report.leaks:
+                result.leaks = [str(leak) for leak in report.leaks]
+                # ★ 揪到已知實體殘留 = 控制失效。刪走輸出檔，唔好俾人誤用。
+                try:
+                    out.unlink()
+                except OSError:
+                    pass
+                result.output = None
         return result
 
     # ------------------------------------------------------------------
@@ -263,16 +305,23 @@ def build_code_pattern(entity_types: list[str]) -> re.Pattern[str]:
     兩個關鍵細節：
 
     * **大小寫不敏感** —— 雲端 AI 有時會將 ``PERSON_001`` 寫成 ``Person_001``
+
     * **唔用 ``\\b``** —— ``\\b`` 對 CJK 無效：``PERSON_001的`` 入面
       ``1`` 同 ``的`` 之間冇 word boundary，用 ``\\b`` 會配對唔到。
       改用 ``(?![0-9])`` 尾部守衛，咁樣仍然防止 ``PERSON_001``
       誤配 ``PERSON_0011``，但容許中文緊貼喺後面。
+
+    * **前導守衛只擋字母，唔擋數字** —— 兩個相鄰嘅實體會產生貼住嘅代號
+      （``PERSON_001VENDOR_002``）。如果用 ``(?<![A-Za-z0-9])``，第二個
+      代號前面係數字 ``1``，就會配對唔到而**靜靜地還原唔到**——
+      呢種錯喺生產環境極難發現。用 ``(?<![A-Za-z])`` 就照樣擋到
+      ``MYPERSON_001`` 呢類假陽性，同時容許代號相鄰。
     """
     if not entity_types:
         return re.compile(r"(?!x)x")  # 永不匹配
     alts = "|".join(re.escape(t) for t in sorted(entity_types, key=len, reverse=True))
     return re.compile(
-        rf"(?<![A-Za-z0-9])({alts})_([0-9]{{3,}})(?![0-9])", re.IGNORECASE
+        rf"(?<![A-Za-z])({alts})_([0-9]{{3,}})(?![0-9])", re.IGNORECASE
     )
 
 

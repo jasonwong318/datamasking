@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import logging
 from functools import lru_cache
 from typing import Any
 
@@ -13,6 +14,11 @@ from dm.offline import harden
 harden()  # 一定要喺 presidio import 之前
 
 from presidio_analyzer.nlp_engine import NlpEngine, NlpEngineProvider  # noqa: E402
+
+# Presidio 載入預設 recognizer 時，會為每個唔支援嘅語言噴一條 warning
+#（「UsSsnRecognizer supported languages: en, registry supported languages: zh」）。
+# 呢啲係預期行為、對使用者冇意義，靜咗佢免得淹沒真正需要注意嘅訊息。
+logging.getLogger("presidio-analyzer").setLevel(logging.ERROR)
 
 # ---------------------------------------------------------------------------
 # spaCy（OntoNotes 5 標籤）→ Presidio entity type 映射

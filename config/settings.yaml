@@ -54,7 +54,7 @@ entities:
   - DATE_TIME
   - IP_ADDRESS
   - IBAN_CODE
-  - CREDIT_CARD
+  - CREDIT_CARD      # 報銷單／差旅費審計會用到，工具會自動註冊去中文
   - URL
 
 # 呢啲 entity type 只有喺 policy.mask_amounts = true 先會啟用

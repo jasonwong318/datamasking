@@ -1,0 +1,137 @@
+"""偵測層：重疊消解、門檻分流、誤報過濾。"""
+
+from dm.engine.analyzer import Detection, resolve_overlaps
+from dm.engine.recognizers import CUSTOM_TIER, NER_TIER
+
+
+def _det(start, end, entity_type, score, tier=NER_TIER, text="x"):
+    return Detection(start, end, entity_type, score, text, "r", tier)
+
+
+class TestOverlapResolution:
+    def test_custom_dictionary_beats_ner(self):
+        """公司已知事實優先於模型推測。
+
+        實測場景：香港身份證「A123456(7)」會被中文 NER 當成 PERSON（0.85 分），
+        自訂 HK_ID regex 必須贏。
+        """
+        winner = resolve_overlaps([
+            _det(0, 10, "PERSON", 0.85, NER_TIER),
+            _det(0, 10, "HK_ID", 0.70, CUSTOM_TIER),
+        ])
+        assert [d.entity_type for d in winner] == ["HK_ID"]
+
+    def test_higher_score_wins_within_same_tier(self):
+        winner = resolve_overlaps([
+            _det(0, 5, "PERSON", 0.40),
+            _det(0, 5, "ORGANIZATION", 0.85),
+        ])
+        assert [d.entity_type for d in winner] == ["ORGANIZATION"]
+
+    def test_longer_span_wins_on_equal_score(self):
+        """「鴻運電子有限公司」要贏「鴻運電子」。"""
+        winner = resolve_overlaps([
+            _det(0, 4, "VENDOR", 1.0, CUSTOM_TIER),
+            _det(0, 8, "VENDOR", 1.0, CUSTOM_TIER),
+        ])
+        assert winner[0].length == 8
+
+    def test_longer_span_beats_custom_partial_match(self):
+        """長度行先，否則會出現「只遮咗一半」嘅洩漏。
+
+        實測：信用卡號「4111 1111 1111 1111」被內建 CreditCardRecognizer
+        揪到全串（1.0 分），同時被自訂香港電話 regex 揪到頭 9 個字元（0.5 分）。
+        如果自訂永遠贏，卡號尾十個字元就會直接洩漏。
+        """
+        winner = resolve_overlaps([
+            _det(7, 26, "CREDIT_CARD", 1.0, NER_TIER),
+            _det(7, 16, "PHONE_LOCAL", 0.5, CUSTOM_TIER),
+        ])
+        assert [d.entity_type for d in winner] == ["CREDIT_CARD"]
+
+    def test_non_overlapping_all_kept_and_sorted(self):
+        winner = resolve_overlaps([
+            _det(10, 15, "PERSON", 0.9),
+            _det(0, 5, "VENDOR", 0.9),
+        ])
+        assert [d.start for d in winner] == [0, 10]
+
+    def test_partial_overlap_resolved(self):
+        winner = resolve_overlaps([
+            _det(0, 6, "PERSON", 0.9),
+            _det(4, 10, "ORGANIZATION", 0.5),
+        ])
+        assert len(winner) == 1
+
+    def test_empty(self):
+        assert resolve_overlaps([]) == []
+
+
+class TestDetection:
+    def test_chinese_name_found_via_normalisation(self, analyzer):
+        """繁體直接跑 NER 會漏咗人名；經簡體正規化就揪得到。"""
+        hits = analyzer.analyze("本次審計由陳大文主任負責")
+        assert any(d.text == "陳大文" for d in hits)
+
+    def test_nickname_only_dictionary_can_catch(self, analyzer):
+        """花名（阿文、Ming哥）NER 永遠揪唔到，一定要靠字典。"""
+        hits = analyzer.analyze("跟進人係阿文，覆核係Ming哥")
+        found = {d.text for d in hits}
+        assert "阿文" in found
+        assert "Ming哥" in found
+
+    def test_hk_id_beats_person_misclassification(self, analyzer):
+        hits = analyzer.analyze("身份證 A123456(7)")
+        assert any(d.entity_type == "HK_ID" for d in hits)
+
+    def test_bare_local_phone_numbers(self, analyzer):
+        """Presidio 預設區碼唔包 HK/CN，裸本地號碼會漏報。"""
+        for text in ("聯絡電話 91234567", "內地聯絡 13812345678",
+                     "電話：(852) 2345 6789"):
+            hits = analyzer.analyze(text)
+            assert any("PHONE" in d.entity_type for d in hits), text
+
+    def test_never_mask_allow_list(self, analyzer):
+        """繁體文本下「聯絡」「電話」會被 NER 當成 PERSON。"""
+        hits = analyzer.analyze("聯絡電話如下")
+        assert not any(d.text in {"聯絡", "電話"} for d in hits)
+
+    def test_function_words_filtered_from_names(self, analyzer):
+        """「張單係」唔係人名——中文虛詞唔會出現喺真實姓名入面。"""
+        hits = analyzer.analyze("李小明話呢張單係順昌精密開嘅")
+        assert not any("係" in d.text or "嘅" in d.text for d in hits)
+        # 但真嘅實體仍然要揪到
+        assert {"李小明", "順昌精密"} <= {d.text for d in hits}
+
+    def test_amounts_not_masked_by_default(self, analyzer):
+        """預設唔遮金額——遮咗個 AI 就做唔到分析性覆核。"""
+        hits = analyzer.analyze("合計金額 HK$1,250,000")
+        assert not any(d.entity_type in {"AMOUNT", "MONEY"} for d in hits)
+
+
+class TestThresholdPolicy:
+    def test_low_score_is_masked_and_flagged(self, analyzer):
+        """風險導向：低分照遮，但入覆核清單。"""
+        hits = analyzer.analyze("電話 91234567")
+        low = [d for d in hits if d.score < analyzer.policy.confident]
+        assert low, "應該有低分偵測"
+        assert all(d.decision == "mask" for d in low)
+        assert all(analyzer.is_low_confidence(d) for d in low)
+
+    def test_exact_name_list_hits_need_no_review(self, analyzer):
+        """deny_list 精準名單 1.0 分——公司已知事實，唔使覆核。"""
+        hits = analyzer.analyze("供應商係鴻運電子有限公司")
+        exact = [d for d in hits if d.score >= 1.0]
+        assert exact
+        assert not any(analyzer.is_low_confidence(d) for d in exact)
+
+    def test_low_scoring_custom_regex_still_needs_review(self, analyzer):
+        """自訂 regex 俾幾多分就係你對佢嘅信心。
+
+        裸 8 位數字嗰條電話 regex 只有 0.5 分，因為佢真係可能撞正發票號碼。
+        「係自訂」唔應該成為豁免覆核嘅理由。
+        """
+        hits = analyzer.analyze("聯絡 91234567")
+        low = [d for d in hits if d.score < analyzer.policy.confident]
+        assert low
+        assert all(analyzer.is_low_confidence(d) for d in low)

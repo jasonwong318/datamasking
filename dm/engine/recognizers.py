@@ -74,11 +74,22 @@ class CustomRecognizerBundle:
 
     recognizers: list[PatternRecognizer]
     entity_types: list[str]
-    names: frozenset[str]              # recognizer 名，用嚟判斷 tier
+    names: frozenset[str]              # 所有自訂 recognizer 名
+    term_names: frozenset[str]         # 當中屬於**精準名單**嗰啲
     term_index: dict[str, list[str]]   # entity_type → 原始詞表（供後掃驗證重用）
 
     def is_custom(self, recognizer_name: str | None) -> bool:
         return bool(recognizer_name) and recognizer_name in self.names
+
+    def is_exact_term(self, recognizer_name: str | None) -> bool:
+        """係咪來自精準名單（term_lists），而唔係 regex 規則。
+
+        兩者信心程度差好遠：精準名單係公司明確寫低嘅已知實體，
+        regex 只係模式猜測。Markdown code block 保護就靠呢個分界——
+        code block 入面嘅 ``V1`` 應該當程式識別碼放過，
+        但 code block 入面嘅「陳大文」照樣係洩漏。
+        """
+        return bool(recognizer_name) and recognizer_name in self.term_names
 
 
 def _make_term_recognizer(spec: dict[str, Any], language: str) -> PatternRecognizer:
@@ -157,10 +168,12 @@ def build_custom_recognizers(
     recognizers: list[PatternRecognizer] = []
     entity_types: list[str] = []
     term_index: dict[str, list[str]] = {}
+    term_names: list[str] = []
 
     for spec in term_lists:
         rec = _make_term_recognizer(spec, language)
         recognizers.append(rec)
+        term_names.append(rec.name)
         entity_types.append(spec["entity_type"])
         term_index.setdefault(spec["entity_type"], []).extend(
             str(t).strip() for t in (spec.get("terms") or []) if str(t).strip()
@@ -181,5 +194,6 @@ def build_custom_recognizers(
         recognizers=recognizers,
         entity_types=list(dict.fromkeys(entity_types)),
         names=frozenset(r.name for r in recognizers),
+        term_names=frozenset(term_names),
         term_index=term_index,
     )

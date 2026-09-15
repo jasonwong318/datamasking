@@ -19,7 +19,10 @@ from dm.offline import harden
 harden()
 
 from presidio_analyzer import AnalyzerEngine, RecognizerResult  # noqa: E402
-from presidio_analyzer.predefined_recognizers import PhoneRecognizer  # noqa: E402
+from presidio_analyzer.predefined_recognizers import (  # noqa: E402
+    CreditCardRecognizer,
+    PhoneRecognizer,
+)
 
 # 重疊且分數／tier 都相同時嘅打和規則：愈前愈優先
 # 大中華區電話區碼。Presidio 嘅 PhoneRecognizer 預設只認
@@ -29,12 +32,33 @@ PHONE_REGIONS = ("HK", "CN", "MO", "TW", "SG", "GB", "US")
 
 ENTITY_PRIORITY = [
     "HK_ID", "CN_ID", "USCC", "BANK_ACCOUNT", "EMPLOYEE_ID", "CONTRACT_NO",
-    "EMAIL_ADDRESS", "PHONE_NUMBER", "CREDIT_CARD", "IBAN_CODE", "IP_ADDRESS",
+    "EMAIL_ADDRESS", "CREDIT_CARD", "PHONE_NUMBER", "PHONE_LOCAL",
+    "IBAN_CODE", "IP_ADDRESS", "CRYPTO", "MAC_ADDRESS",
     "EMPLOYEE", "VENDOR", "DEPARTMENT", "SITE_CODE", "SITE_NAME",
     "PERSON", "ORGANIZATION", "LOCATION",
     "AMOUNT", "MONEY", "DATE_TIME", "URL", "NRP",
 ]
 _PRIORITY_INDEX = {e: i for i, e in enumerate(ENTITY_PRIORITY)}
+
+# 中文虛詞／助詞。真實嘅中文人名或者公司名**唔會**包含呢啲字，
+# 所以一旦出現就幾乎肯定係 NER 切錯詞。
+#
+# 實測個案：「李小明話呢張單係順昌精密開嘅」被切出「張單係」當成 PERSON
+#（「張」係常見姓氏，所以模型以為係人名）。呢個唔單止係誤報，
+# 仲會將原文語意搞到亂晒，令收到文件嘅 AI 讀唔明。
+_FUNCTION_WORDS = set("係嘅咗喺嗰呢啲哋乜嘢點解睇話講就都仲好而且但係"
+                      "的了是在着著和與与及或者因為因为所以如果雖然虽然"
+                      "不沒没有會会要可以應該应该曾經曾经已經已经")
+
+# 呢啲類型先至需要做虛詞過濾（自訂字典嘅嘢從來唔過濾）
+_FILTERED_NER_TYPES = {"PERSON", "ORGANIZATION", "LOCATION", "NRP"}
+
+
+def looks_like_bad_ner_span(entity_type: str, text: str) -> bool:
+    """判斷一個 NER 結果係咪明顯切錯詞。"""
+    if entity_type not in _FILTERED_NER_TYPES:
+        return False
+    return any(ch in _FUNCTION_WORDS for ch in text)
 
 
 @dataclass
@@ -48,6 +72,7 @@ class Detection:
     text: str            # 原文 surface form（未正規化）
     recognizer: str
     tier: int            # CUSTOM_TIER = 公司字典；NER_TIER = 模型推測
+    exact_term: bool = False   # 來自精準名單（term_lists）而唔係 regex
     decision: str = "mask"   # mask | hold | skip
 
     @property
@@ -101,6 +126,8 @@ class MaskingAnalyzer:
 
         # 統計：有幾多段文字因為繁簡轉換退化
         self.degraded_segments = 0
+        # 統計：有幾多個 NER 結果因為明顯切錯詞而被掉
+        self.filtered_bad_spans = 0
 
     # ------------------------------------------------------------------
     def _install_regional_phone_recognizer(self) -> None:
@@ -128,6 +155,26 @@ class MaskingAnalyzer:
                          "传真", "phone", "mobile", "tel", "contact"],
             )
         )
+
+        # Presidio 唔會自動將 CreditCardRecognizer 註冊去中文，
+        # 但報銷單、差旅費審計成日會見到卡號，所以明確加返。
+        #
+        # 注意：要用 get_recognizers(language=...) 檢查，唔可以用
+        # registry.recognizers——後者包含所有語言嘅 recognizer，
+        # 用佢檢查會永遠命中，結果中文版本從來冇加入過。
+        zh_entities = {
+            e
+            for r in registry.get_recognizers(language=self.settings.language,
+                                              all_fields=True)
+            for e in r.supported_entities
+        }
+        if "CREDIT_CARD" not in zh_entities:
+            registry.add_recognizer(
+                CreditCardRecognizer(
+                    supported_language=self.settings.language,
+                    context=["信用卡", "卡號", "卡号", "card", "visa", "master"],
+                )
+            )
 
     # ------------------------------------------------------------------
     def analyze(self, text: str) -> list[Detection]:
@@ -158,6 +205,12 @@ class MaskingAnalyzer:
             if normalize_key(surface) in self._never_mask:
                 continue
             rec_name = (r.recognition_metadata or {}).get("recognizer_name", "")
+            is_custom = self.custom.is_custom(rec_name)
+            # 自訂字典嘅嘢係公司已知事實，永遠唔過濾；
+            # NER 切錯詞（人名／公司名含虛詞）就掉咗佢
+            if not is_custom and looks_like_bad_ner_span(r.entity_type, surface):
+                self.filtered_bad_spans += 1
+                continue
             candidates.append(
                 Detection(
                     start=r.start,
@@ -166,7 +219,8 @@ class MaskingAnalyzer:
                     score=float(r.score),
                     text=surface,
                     recognizer=rec_name,
-                    tier=CUSTOM_TIER if self.custom.is_custom(rec_name) else NER_TIER,
+                    tier=CUSTOM_TIER if is_custom else NER_TIER,
+                    exact_term=self.custom.is_exact_term(rec_name),
                 )
             )
 
@@ -197,8 +251,18 @@ class MaskingAnalyzer:
 
     # ------------------------------------------------------------------
     def is_low_confidence(self, d: Detection) -> bool:
-        """係咪要入「疑似過度遮蔽」待覆核清單。"""
-        return not d.is_custom and d.score < self.policy.confident
+        """係咪要入「疑似過度遮蔽」待覆核清單。
+
+        **純粹睇分數**，唔理係字典定 NER。理由：
+
+        * deny_list 嘅精準名單預設 1.0 分，唔會入清單——公司已知事實冇乜好拗
+        * 但你自己寫嘅 regex 俾咗幾多分，就係你對佢嘅信心。裸 8 位數字
+          嗰條 HK 電話 regex 只有 0.5 分，因為佢真係可能撞正發票號碼——
+          呢種**正正就係最需要你人手覆核**嗰種，唔應該因為佢係「自訂」就豁免。
+
+        咁樣 threshold 嘅語意就前後一致：``confident`` 以下一律要覆核。
+        """
+        return d.score < self.policy.confident
 
 
 def resolve_overlaps(candidates: Iterable[Detection]) -> list[Detection]:
@@ -206,18 +270,34 @@ def resolve_overlaps(candidates: Iterable[Detection]) -> list[Detection]:
 
     優先序（由高至低）：
 
-    1. **tier** —— 自訂 recognizer（公司已知事實）永遠贏 NER（模型推測）
-    2. **score** —— 分數高者贏
-    3. **長度** —— span 長者贏（「鴻運電子有限公司」贏「鴻運電子」）
+    1. **長度** —— span 長者贏
+    2. **tier** —— 自訂字典（公司已知事實）贏 NER（模型推測）
+    3. **score** —— 分數高者贏
     4. **entity type 優先序表** —— 身份證類贏人名類
     5. **起始位置** —— 前者贏（保證結果穩定可重現）
+
+    點解長度行先（呢個好重要）
+    --------------------------
+    本工具嘅控制目標係零漏報，所以兩個偵測重疊時，**遮得多嗰個先係安全嗰個**。
+
+    實測個案：信用卡號「4111 1111 1111 1111」——
+
+    * 內建 ``CreditCardRecognizer`` 揪到全串 19 個字元，1.0 分（有 Luhn 校驗）
+    * 自訂香港電話 regex 揪到頭 9 個字元「4111 1111」，0.5 分
+
+    如果「自訂永遠贏 NER」係絕對規則，就會揀咗電話嗰個，**卡號尾十個字元
+    直接洩漏出去**。長度行先就避免咗呢種局部遮蔽。
+
+    長度相同時（例如「鴻運電子有限公司」同時被 VENDOR 字典同 NER 嘅
+    ORGANIZATION 揪到），先至輪到 tier 決定——公司字典贏，因為佢俾到
+    更有意義嘅代號。
     """
     ordered = sorted(
         candidates,
         key=lambda d: (
+            -d.length,
             -d.tier,
             -d.score,
-            -d.length,
             _PRIORITY_INDEX.get(d.entity_type, len(ENTITY_PRIORITY)),
             d.start,
         ),

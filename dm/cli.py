@@ -1,0 +1,323 @@
+"""命令列介面。
+
+    python -m dm mask    --input 底稿.docx --project 2026Q1審計
+    python -m dm restore --input AI輸出.docx --project 2026Q1審計
+    python -m dm review  --project 2026Q1審計
+    python -m dm selfcheck
+
+Exit code
+---------
+    0  成功
+    1  執行錯誤（檔案唔存在、設定錯等）
+    2  **控制失效**——後掃驗證揪到殘留，或者 low_score_policy=abort 觸發。
+       輸出檔已經刪除／未產生。CI 或者批次腳本應該當呢個係硬失敗。
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from dm import __version__
+from dm.config import PROFILE_MODELS, RecognizerConfig, Settings
+from dm.io.base import SUPPORTED_SUFFIXES
+from dm.offline import assert_offline_ready, harden
+
+harden()
+
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_CONTROL_FAILURE = 2
+
+
+# ---------------------------------------------------------------------------
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m dm",
+        description="內部審計敏感文件脫敏工具（Presidio 引擎 + 中文強化）",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    # ---- 共用參數 ----
+    def add_common(p: argparse.ArgumentParser) -> None:
+        p.add_argument(
+            "--project", default="default",
+            help="專案名稱。同一專案跨檔案、跨日期共用同一套代號（強烈建議指定）",
+        )
+        p.add_argument("--settings", help="settings.yaml 路徑")
+        p.add_argument("--config", help="custom_recognizers.yaml 路徑")
+        p.add_argument("--vault-dir", help="vault 目錄（存放 mapping table 同 SQLite）")
+        p.add_argument("--output-dir", help="輸出目錄")
+        p.add_argument("-q", "--quiet", action="store_true", help="只輸出錯誤")
+
+    # ---- mask ----
+    m = sub.add_parser("mask", help="脫敏")
+    add_common(m)
+    m.add_argument(
+        "--input", "-i", required=True, nargs="+",
+        help=f"輸入檔案或目錄（支援 {', '.join(sorted(SUPPORTED_SUFFIXES))}）",
+    )
+    m.add_argument("--profile", choices=sorted(PROFILE_MODELS), help="NER 模型 profile")
+    m.add_argument(
+        "--low-score-policy", choices=["mask", "hold", "abort"],
+        help="低信心實體處理方式（預設 mask：照遮再覆核）",
+    )
+    m.add_argument("--mask-floor", type=float, help="低過呢個分數當噪音（預設 0.35）")
+    m.add_argument("--confident", type=float, help="高過呢個分數唔使覆核（預設 0.60）")
+    m.add_argument("--mask-amounts", action="store_true", help="連金額都遮（預設唔遮）")
+    m.add_argument("--no-verify", action="store_true", help="略過後掃驗證（唔建議）")
+    m.add_argument("--vault-password", help="mapping table AES-256 加密密碼")
+
+    # ---- restore ----
+    r = sub.add_parser("restore", help="還原（輸入已脫敏文件或 AI 輸出）")
+    add_common(r)
+    r.add_argument("--input", "-i", required=True, nargs="+", help="輸入檔案或目錄")
+
+    # ---- review ----
+    v = sub.add_parser("review", help="列出 vault 內容同統計")
+    add_common(v)
+    v.add_argument("--entity-type", help="只顯示某個 entity type")
+
+    # ---- selfcheck ----
+    sub.add_parser("selfcheck", help="檢查離線加固同環境")
+    return parser
+
+
+# ---------------------------------------------------------------------------
+def _collect_inputs(paths: list[str]) -> list[Path]:
+    files: list[Path] = []
+    for raw in paths:
+        p = Path(raw)
+        if p.is_dir():
+            files.extend(
+                sorted(
+                    f for f in p.rglob("*")
+                    if f.is_file()
+                    and f.suffix.lower() in SUPPORTED_SUFFIXES
+                    and "_masked" not in f.stem
+                    and "_restored" not in f.stem
+                )
+            )
+        elif p.is_file():
+            files.append(p)
+        else:
+            raise FileNotFoundError(f"搵唔到：{p}")
+    if not files:
+        raise FileNotFoundError("冇搵到任何支援嘅檔案")
+    return files
+
+
+def _load(args: argparse.Namespace) -> tuple[Settings, RecognizerConfig]:
+    settings = Settings.load(getattr(args, "settings", None))
+    recognizers = RecognizerConfig.load(getattr(args, "config", None))
+
+    for attr, target in (("profile", "profile"),):
+        value = getattr(args, attr, None)
+        if value:
+            setattr(settings, target, value)
+    for attr in ("mask_floor", "confident", "low_score_policy"):
+        value = getattr(args, attr, None)
+        if value is not None:
+            setattr(settings.policy, attr, value)
+    if getattr(args, "mask_amounts", False):
+        settings.policy.mask_amounts = True
+    if getattr(args, "no_verify", False):
+        settings.policy.post_mask_verify = False
+    if getattr(args, "output_dir", None):
+        settings.output_dir = Path(args.output_dir)
+    if getattr(args, "vault_dir", None):
+        settings.vault_dir = Path(args.vault_dir)
+    return settings, recognizers
+
+
+def _vault_path(settings: Settings, project: str) -> Path:
+    safe = "".join(c for c in project if c.isalnum() or c in "-_") or "default"
+    return settings.vault_dir / f"{safe}.db"
+
+
+# ---------------------------------------------------------------------------
+def cmd_mask(args: argparse.Namespace) -> int:
+    from dm.pipeline import Masker
+    from dm.reporting import write_processing_log, write_review_queue
+    from dm.vault import Vault
+    from dm.vault.export import export_mapping_table, resolve_password
+
+    settings, recognizers = _load(args)
+    files = _collect_inputs(args.input)
+    say = _printer(args.quiet)
+
+    say(f"專案 {args.project}  |  profile {settings.profile}（{settings.model_name}）")
+    say(f"載入 NER 模型中…（首次載入 trf 需要幾秒）")
+
+    vault = Vault(_vault_path(settings, args.project), args.project)
+    masker = Masker(settings, recognizers, vault)
+
+    results = []
+    failed = False
+    for path in files:
+        result = masker.mask_file(path)
+        results.append((result, result.verify))
+        if result.aborted:
+            say(f"  ❌ {path.name} — 已中止：{result.abort_reason}")
+            failed = True
+        elif result.leaks:
+            say(f"  ❌ {path.name} — 後掃驗證揪到 {len(result.leaks)} 處殘留，輸出檔已刪除：")
+            for leak in result.leaks[:5]:
+                say(f"       {leak}")
+            failed = True
+        else:
+            total = sum(result.stats.values())
+            review = len(result.review_items)
+            say(
+                f"  ✓ {path.name} → {result.output.name}  "
+                f"遮蔽 {total} 項"
+                + (f"，{review} 項待覆核" if review else "")
+                + (f"，{len(result.residual_warnings)} 項殘留警告"
+                   if result.residual_warnings else "")
+            )
+
+    # ---- 輸出 mapping table / log / 覆核清單 ----
+    password = resolve_password(getattr(args, "vault_password", None))
+    export = export_mapping_table(vault, settings.vault_dir, password=password)
+    log_path = write_processing_log(
+        settings.output_dir / "processing_log.txt",
+        results, settings, args.project, vault=vault,
+    )
+    review_path = write_review_queue(
+        settings.output_dir / "review_queue.xlsx", results
+    )
+
+    say("")
+    say(f"mapping table : {export.xlsx_path}")
+    say(f"                {export.encryption_note}")
+    say(f"執行紀錄      : {log_path}")
+    if review_path:
+        say(f"待覆核清單    : {review_path}")
+    say("")
+    say("⚠ vault/ 入面嘅 mapping table 係再識別嘅鑰匙——")
+    say("   唔好同已脫敏文件一齊寄出，唔好上傳去任何雲端服務。")
+
+    vault.close()
+    return EXIT_CONTROL_FAILURE if failed else EXIT_OK
+
+
+def cmd_restore(args: argparse.Namespace) -> int:
+    from dm.pipeline import Restorer
+    from dm.vault import Vault
+
+    settings, _ = _load(args)
+    files = _collect_inputs(args.input)
+    say = _printer(args.quiet)
+
+    db = _vault_path(settings, args.project)
+    if not db.exists():
+        say(f"❌ 搵唔到專案 {args.project!r} 嘅 vault：{db}")
+        say("   還原需要脫敏時產生嘅 mapping vault。")
+        return EXIT_ERROR
+
+    vault = Vault(db, args.project)
+    restorer = Restorer(vault)
+    for path in files:
+        result = restorer.restore_file(path)
+        say(f"  ✓ {path.name} → {result.output.name}  還原 {result.total} 項")
+        if result.unknown_codes:
+            say(f"    ⚠ 未知代號（vault 冇記錄，可能係 AI 幻覺）：")
+            for code, count in result.unknown_codes.most_common(10):
+                say(f"       {code} × {count}")
+    vault.close()
+    return EXIT_OK
+
+
+def cmd_review(args: argparse.Namespace) -> int:
+    from dm.vault import Vault
+
+    settings, _ = _load(args)
+    db = _vault_path(settings, args.project)
+    if not db.exists():
+        print(f"❌ 搵唔到專案 {args.project!r} 嘅 vault：{db}")
+        return EXIT_ERROR
+
+    vault = Vault(db, args.project)
+    entries = vault.entries()
+    if args.entity_type:
+        entries = [e for e in entries if e.entity_type == args.entity_type]
+
+    print(f"專案 {args.project}  |  共 {len(entries)} 個實體")
+    print(f"統計：{vault.stats()}")
+    print()
+    print(f"{'代號':<20}{'類型':<16}{'來源':<10}{'分數':>6}  真實內容")
+    print("-" * 88)
+    for e in entries:
+        src = "字典" if e.from_dictionary else "NER"
+        print(f"{e.code:<20}{e.entity_type:<16}{src:<10}{e.max_score:>6.2f}  {e.canonical}")
+    vault.close()
+    return EXIT_OK
+
+
+def cmd_selfcheck(args: argparse.Namespace) -> int:
+    print(f"脫敏工具 v{__version__}")
+    print()
+    problems = assert_offline_ready()
+    print("離線加固：", "✓ 正常" if not problems else "❌ 有問題")
+    for p in problems:
+        print("   -", p)
+
+    print()
+    for profile, model in PROFILE_MODELS.items():
+        try:
+            __import__(model)
+            print(f"模型 {profile:<10}: ✓ {model} 已安裝")
+        except ImportError:
+            print(f"模型 {profile:<10}: · {model} 未安裝")
+
+    print()
+    try:
+        import pyzipper  # noqa: F401
+
+        print("pyzipper   : ✓ 已安裝（mapping table 可加密）")
+    except ImportError:
+        print("pyzipper   : ❌ 未安裝，mapping table 只會出明文")
+
+    try:
+        from opencc import OpenCC
+
+        OpenCC("t2s")
+        print("OpenCC     : ✓ 已安裝（繁簡正規化可用）")
+    except Exception:
+        print("OpenCC     : ❌ 未安裝，繁體文件準確率會明顯下降")
+
+    return EXIT_OK if not problems else EXIT_ERROR
+
+
+def _printer(quiet: bool):
+    def say(msg: str = "") -> None:
+        if not quiet:
+            print(msg)
+
+    return say
+
+
+# ---------------------------------------------------------------------------
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    handlers = {
+        "mask": cmd_mask,
+        "restore": cmd_restore,
+        "review": cmd_review,
+        "selfcheck": cmd_selfcheck,
+    }
+    try:
+        return handlers[args.command](args)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"❌ {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    except KeyboardInterrupt:
+        print("\n已中斷", file=sys.stderr)
+        return EXIT_ERROR
+
+
+if __name__ == "__main__":
+    sys.exit(main())
