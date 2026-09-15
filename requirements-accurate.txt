@@ -1,0 +1,22 @@
+# ---------------------------------------------------------------------------
+# Accurate profile —— 約 2GB（含 transformer 模型同 torch）
+#
+#   pip install -r requirements-accurate.txt
+#   pip install https://github.com/explosion/spacy-models/releases/download/\
+# zh_core_web_trf-3.8.0/zh_core_web_trf-3.8.0-py3-none-any.whl
+#
+# 值唔值得裝？睇 benchmark/COMPARISON_REPORT.md：
+#
+#   有齊公司字典嘅情況下，兩個 profile 都達到 100% 召回率——
+#   trf 嘅優勢係喺**字典未收錄**嘅實體上（NER-only 階段召回率
+#   34.4% vs 26.2%）。如果你嘅字典維護得好，light 已經夠用；
+#   如果成日接觸新供應商／新同事，accurate 值得裝。
+# ---------------------------------------------------------------------------
+
+-r requirements-light.txt
+
+# zh_core_web_trf 需要嘅 transformer runtime。
+# 注意：wheel 已經自帶 BERT 權重，載入時**唔需要**連 HuggingFace
+#（本工具亦已強制 HF_HUB_OFFLINE=1，見 dm/offline.py）。
+spacy-curated-transformers>=0.2,<1
+torch>=2.0

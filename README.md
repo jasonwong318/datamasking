@@ -1,0 +1,646 @@
+# 內部審計敏感文件脫敏工具
+
+將公司敏感文件（審計底稿、訪談記錄、供應商盡調報告、關連交易文件）交俾
+雲端 AI 分析之前先做脫敏，分析完再一鍵還原。
+
+**完全本地執行，零外連。** 底層用 Microsoft Presidio 做 PII 識別引擎，
+上面加咗三層：中文 NER 強化、公司專屬字典、檔案格式讀寫外殼。
+
+```
+原始文件  ──[脫敏]──►  已脫敏文件  ──►  雲端 AI 分析
+                │                              │
+                ▼                              ▼
+          vault/（代號對照表）  ──[還原]──►  AI 輸出還原做真名
+          ★ 絕對唔好上雲
+```
+
+---
+
+## 目錄
+
+1. [呢個工具解決咩問題](#1-呢個工具解決咩問題)
+2. [安裝](#2-安裝)
+3. [快速開始](#3-快速開始)
+4. [維護公司字典（最重要嗰part）](#4-維護公司字典最重要嗰part)
+5. [調整信心分數門檻](#5-調整信心分數門檻)
+6. [人手覆核閉環](#6-人手覆核閉環)
+7. [還原](#7-還原)
+8. [保安須知](#8-保安須知)
+9. [各格式覆蓋範圍](#9-各格式覆蓋範圍)
+10. [已知陷阱同設計取捨](#10-已知陷阱同設計取捨)
+11. [疑難排解](#11-疑難排解)
+
+---
+
+## 1. 呢個工具解決咩問題
+
+雲端 AI 對審計工作好有用，但你唔可以將寫住員工姓名、身份證號、供應商
+名單、廠區代號嘅底稿直接上傳。呢個工具做四件事：
+
+| 功能 | 說明 |
+|---|---|
+| **確定性替換** | 同一實體每次出現都對應同一代號（`EMPLOYEE_001`），**跨檔案、跨日期一致**，所以 AI 可以串連你分批餵佢嘅多份文件 |
+| **對照表獨立儲存** | 代號↔真名嘅對照表寫入 `vault/`，同已脫敏文件分開，另有 AES-256 加密副本 |
+| **可還原** | AI 分析完，將佢嘅輸出餵返入工具，代號自動變返真名 |
+| **留低紀錄** | 每次執行生成 log：偵測統計、待覆核清單、殘留警告 |
+
+### 核心設計原則：零漏報優先
+
+**漏遮一個名 = 一宗資料外洩事故。過度遮蔽 = AI 準確度輕微下降。**
+兩者代價完全唔對稱，所以成個工具嘅預設值都係偏向「寧枉毋縱」：
+
+- 信心分數門檻預設 **0.35**（唔係業界慣用嘅 0.6）
+- 低分實體**照遮**，但入待覆核清單（而唔係留返原文等你覆核）
+- 脫敏完成後**重新讀返個輸出檔**獨立掃一次，揪到殘留就刪檔唔出
+
+---
+
+## 2. 安裝
+
+### 2.1 一鍵安裝
+
+```bash
+./bootstrap.sh              # light profile（約 100MB）
+./bootstrap.sh accurate     # accurate profile（約 2GB，含 torch）
+```
+
+### 2.2 兩個 profile 點揀
+
+| | `light` | `accurate` |
+|---|---|---|
+| 模型 | `zh_core_web_md` | `zh_core_web_trf`（transformer） |
+| 安裝體積 | 約 100MB | 約 2GB（需要 torch） |
+| 載入時間 | 即時 | 約 6 秒 |
+| **有齊公司字典時嘅召回率** | **100%** | **100%** |
+| 字典未收錄嘅實體（NER-only） | 26.2% | **34.4%** |
+
+**結論**：如果你嘅 `custom_recognizers.yaml` 維護得好，`light` 已經夠用。
+如果你成日接觸新供應商／新同事（字典追唔切），`accurate` 對呢啲「未知
+實體」嘅安全網好啲。詳細數據見 [`benchmark/COMPARISON_REPORT.md`](benchmark/COMPARISON_REPORT.md)。
+
+切換 profile：改 `config/settings.yaml` 嘅 `profile:`，或者用 `--profile accurate`。
+
+### 2.3 離線／受限網絡環境
+
+工具本身執行時零外連，但**安裝**需要落載套件同模型。喺有網絡嘅機器上：
+
+```bash
+pip download -r requirements-light.txt -d wheels/
+curl -LO https://github.com/explosion/spacy-models/releases/download/\
+zh_core_web_md-3.8.0/zh_core_web_md-3.8.0-py3-none-any.whl
+```
+
+將 `wheels/` 同個 `.whl` 搬去離線機，然後：
+
+```bash
+pip install --no-index --find-links wheels/ -r requirements-light.txt
+pip install zh_core_web_md-3.8.0-py3-none-any.whl
+```
+
+### 2.4 確認安裝正確
+
+```bash
+.venv/bin/python -m dm selfcheck
+```
+
+應該見到離線加固正常、模型已安裝、pyzipper 同 OpenCC 可用。
+
+---
+
+## 3. 快速開始
+
+### 脫敏
+
+```bash
+# 單一檔案
+python -m dm mask --input 底稿.docx --project 2026Q1審計
+
+# 成個目錄（會遞迴搵所有支援格式）
+python -m dm mask --input ./審計資料/ --project 2026Q1審計
+```
+
+輸出：
+
+```
+output/
+  底稿_masked.docx         # 格式完全不變
+  processing_log.txt       # 執行紀錄
+  review_queue.xlsx        # 待人手覆核清單
+vault/                     # ★ 已加入 .gitignore
+  2026Q1審計.db            # 專案 vault
+  mapping_table.xlsx       # 代號對照表
+  mapping_table.zip        # AES-256 加密副本
+```
+
+### 還原
+
+```bash
+python -m dm restore --input AI輸出.docx --project 2026Q1審計
+```
+
+### 查閱 vault
+
+```bash
+python -m dm review --project 2026Q1審計
+python -m dm review --project 2026Q1審計 --entity-type VENDOR
+```
+
+### 常用選項
+
+| 選項 | 用途 |
+|---|---|
+| `--project <名稱>` | **強烈建議指定**。同一專案跨檔案共用代號 |
+| `--profile light\|accurate` | 臨時切換模型 |
+| `--mask-floor 0.35` | 低過呢個分數當噪音 |
+| `--confident 0.60` | 高過呢個唔使覆核 |
+| `--low-score-policy mask\|hold\|abort` | 低分實體點處理 |
+| `--mask-amounts` | 連金額都遮（預設**唔遮**，見下文） |
+| `--vault-password` | mapping table 加密密碼（或設 `DM_VAULT_PASSWORD` 環境變數） |
+| `--no-verify` | 略過後掃驗證（**唔建議**） |
+
+### Exit code
+
+| Code | 意思 |
+|---|---|
+| `0` | 成功 |
+| `1` | 執行錯誤（檔案唔存在、設定錯） |
+| `2` | **控制失效** — 後掃驗證揪到殘留（輸出檔已刪除），或者 `abort` 政策觸發 |
+
+批次腳本／CI 應該將 `2` 當成硬失敗。
+
+### 本地 GUI（可選）
+
+```bash
+pip install -r requirements-gui.txt
+streamlit run gui/app.py --server.address 127.0.0.1 --server.headless true
+```
+
+介面有三個分頁：**脫敏**（上載 → 處理 → 睇統計同覆核清單 → 下載）、
+**還原**、**Vault**（睇專案已記錄嘅實體）。
+
+**mapping table 刻意冇下載按鈕** —— 佢係再識別嘅鑰匙，唔應該可以喺瀏覽器
+順手㩒一下就落咗去 Downloads 資料夾（然後好可能同已脫敏文件一齊寄出）。
+介面只會顯示佢喺磁碟嘅路徑。
+
+⚠ **唔好用 `--server.address 0.0.0.0`** — 咁樣會將個介面（連埋你上載緊嘅
+敏感文件）開放俾同一網段嘅人。
+
+---
+
+## 4. 維護公司字典（最重要嗰part）
+
+`config/custom_recognizers.yaml` 係你日常維護嘅主檔。
+
+### 4.1 點解呢個最重要
+
+對比報告數據（61 個標註實體）：
+
+| 配置 | 召回率 | 漏報 |
+|---|---:|---:|
+| Presidio 完全預設 | 24.6% | 44 |
+| + 中文 NlpEngine | 26.2% | 35 |
+| + 中文強化 | 41.0% | 30 |
+| **+ 公司字典** | **100%** | **0** |
+
+**由 41% 跳到 100% 全部係字典嘅功勞。** 因為字典處理嘅係模型永遠估唔到嘅嘢：
+
+- **花名／簡稱** — 阿文、Ming哥、儀姐（訪談記錄成日用，NER 冇可能識）
+- **廠區代號** — V1 / V2 / V8（純內部編碼）
+- **公司格式識別碼** — 員工編號、合約編號、統一社會信用代碼
+- **供應商簡稱** — 「順昌精密」係「順昌精密製造（深圳）有限公司」嘅簡稱
+
+### 4.2 兩種寫法
+
+**`term_lists`（精準名單）** — 直接加名，唔使識 regex：
+
+```yaml
+term_lists:
+  - entity_type: VENDOR
+    label: 供應商／客戶名單
+    score: 1.0
+    terms:
+      - 鴻運電子有限公司
+      - 鴻運電子          # 簡稱都要加
+      - Prime Circuit Technology Ltd
+```
+
+**`patterns`（規則式）** — 配對有固定格式嘅嘢：
+
+```yaml
+patterns:
+  - entity_type: EMPLOYEE_ID
+    label: 員工編號
+    context: [員工編號, 工號, staff no]     # 命中 context 會提升分數
+    patterns:
+      - name: staff_no
+        regex: '(?<![A-Za-z0-9])(?:EMP|BVX|HR)[-_]?[0-9]{4,6}(?![A-Za-z0-9])'
+        score: 0.85
+```
+
+### 4.3 寫 regex 嘅注意事項
+
+`\b` 對中文**無效**（中文冇空格分隔，`\b` 喺兩個中文字之間唔成立）。
+用 ASCII lookaround 代替：
+
+```
+(?<![A-Za-z0-9])V[0-9]{1,2}(?![A-Za-z0-9])
+```
+
+咁樣「V1廠區」會中，「V12」唔會被誤配成「V1」。
+
+> `term_lists` 唔使你理呢啲——工具會自動生成邊界感知 regex，
+> 而且會同時生成繁體同簡體兩個變體，所以你寫繁體就得。
+
+### 4.4 字典係需要持續維護嘅控制
+
+對比報告嘅 **E 組**特登模擬「字典過期」：將一間供應商同兩位同事（連埋
+佢哋嘅簡稱花名）由字典移走。結果召回率由 100% 跌到 **96.7%**。
+
+**意思**：
+
+- 字典過期 = 控制失效。**建議每個審計項目開始前更新一次**供應商同人員名單
+- 但 96.7% 呢個數字亦都話俾你知：NER 層真係做到安全網，所以
+  **後掃驗證同待覆核清單唔可以慳**
+
+### 4.5 金額脫敏預設關閉
+
+`config/settings.yaml` 設 `mask_amounts: false`。
+
+**理由**：你送文件去雲端 AI 通常就係想做分析性覆核。將所有銀碼變成
+`AMOUNT_001` 會令個分析完全失效。真係需要遮先開：
+
+```bash
+python -m dm mask --input x.docx --project P --mask-amounts
+```
+
+---
+
+## 5. 調整信心分數門檻
+
+`config/settings.yaml` 嘅 `policy` section：
+
+```yaml
+policy:
+  mask_floor: 0.35      # 低過呢個當噪音，唔遮
+  confident: 0.60       # 高過呢個靜靜遮，唔入覆核清單
+  low_score_policy: mask
+```
+
+三個區間：
+
+```
+score < 0.35          →  當噪音，唔遮
+0.35 ≤ score < 0.60   →  照遮 + 入待覆核清單
+score ≥ 0.60          →  靜靜遮
+```
+
+### 點解係 0.35 而唔係 0.6
+
+實測：Presidio 對香港電話號碼 `+852 9123 4567` **只俾 0.40 分**。
+
+如果照業界慣用嘅 0.6 門檻，**你所有電話號碼會漏晒**。而訪談記錄入面
+最多嘅就係電話。
+
+### `low_score_policy` 三個選擇
+
+| 值 | 行為 | 適用情況 |
+|---|---|---|
+| `mask`（預設） | 照遮 + 入覆核清單 | 一般情況。漏報風險最低 |
+| `hold` | **保留原文** + 入覆核清單 | ⚠ 未確認嘅實體會以原文外洩，唔建議 |
+| `abort` | 一有低分項目就唔出檔 | 最高敏感度文件。逼你先人手覆核完先至可以繼續 |
+
+---
+
+## 6. 人手覆核閉環
+
+每次脫敏後睇 `output/review_queue.xlsx`，兩類項目：
+
+| 類型 | 意思 | 你應該做咩 |
+|---|---|---|
+| 低分偵測 | 分數喺 0.35–0.60 之間，已遮但唔肯定啱唔啱 | 確認係敏感 → 加入 `custom_recognizers.yaml`（下次用高分精準配對）<br>確認唔敏感 → 加入 `settings.yaml` 嘅 `never_mask` |
+| 殘留警告 | 後掃驗證發現輸出檔仲有可疑嘢 | 檢查係咪漏咗脫敏 |
+
+### `never_mask` 係你嘅釋放閥
+
+中文 NER 會將好多以姓氏字開頭嘅普通名詞當成人名：
+
+- 「程式碼」→ PERSON **0.85 分**（因為「程」係常見姓氏）
+- 「聯絡」「電話」→ PERSON（繁體文本下）
+
+0.85 高過 `confident` 門檻，所以會**直接遮蔽而唔會入覆核清單**。
+見到呢類詞就加落 `settings.yaml` 嘅 `never_mask`（已預載一批常見詞）。
+
+⚠ 加落去嘅詞會**永遠唔遮**，所以唔好加可能同時係人名嘅字。
+
+---
+
+## 7. 還原
+
+```bash
+python -m dm restore --input AI輸出.docx --project 2026Q1審計
+```
+
+工具會揪出所有 `TYPE_NNN` 格式嘅代號換返做真名。三個特性：
+
+- **大小寫不敏感** — 雲端 AI 有時會將 `PERSON_001` 寫成 `Person_001`
+- **未知代號會報告** — AI 幻覺出嚟嘅代號（vault 冇記錄）會原封不動保留，
+  並喺輸出列出嚟俾你睇
+- **支援全部格式** — docx / xlsx / csv / txt / md / pptx
+
+### ⚠ 已知行為：多種寫法會合併
+
+工具會將正規化後相同嘅字串視為同一實體：
+
+| 原文兩種寫法 | 正規化後 | 結果 |
+|---|---|---|
+| `91234567` / `9123 4567` | 相同 | 共用一個代號 |
+| `陳大文` / `陈大文` | 相同 | 共用一個代號 |
+| `ABC Ltd` / `abc ltd` | 相同 | 共用一個代號 |
+
+**還原時會統一寫成第一次見到嗰個寫法。** 呢個係刻意設計（令雲端 AI
+見到一致嘅代號，可以串連），但代表**還原唔係逐字還原原文**。
+
+每次執行嘅 `processing_log.txt` 會列出邊啲實體發生咗合併。
+如果你需要區分呢啲寫法，改 `dm/engine/zh_normalize.py` 嘅 `normalize_key()`。
+
+---
+
+## 8. 保安須知
+
+### 8.1 vault/ 係再識別嘅鑰匙
+
+`vault/` 入面嘅 mapping table 令任何人可以將已脫敏文件還原做原文。
+**保護級別等同原始文件。**
+
+- ❌ 唔好同已脫敏文件放同一個資料夾／同一封電郵
+- ❌ 唔好上傳去任何雲端 AI、雲端硬碟或者外部系統
+- ✅ 存放喺加密磁碟 + 權限管理嘅位置
+- ✅ 專案完結後按公司資料保留政策一併銷毀
+
+`.gitignore` 已經排除 `vault/` 同 `output/`。
+
+### 8.2 Excel 嘅「保護活頁簿」唔係加密
+
+`openpyxl` 嘅 workbook / worksheet protection 淨係喺 XML 入面寫一個 flag
+叫 Excel 「唔好俾人改」。**任何人將個 .xlsx 解壓、改個 XML、再壓返就乜都睇到。**
+唔可以當 control。
+
+本工具用 `pyzipper` 出一個**真 AES-256 加密**嘅 `mapping_table.zip`：
+
+```bash
+export DM_VAULT_PASSWORD='你的強密碼'
+python -m dm mask --input x.docx --project P
+```
+
+### 8.3 零外連
+
+工具執行時唔會連任何外部服務。`dm/offline.py` 特別堵咗兩個隱性外連：
+
+- Presidio 嘅 `EmailRecognizer` 會經 `tldextract` 去 publicsuffix.org 落載
+  public suffix list → 已改為只用套件自帶 snapshot
+- transformer 模型可能去撞 HuggingFace Hub → 已強制 `HF_HUB_OFFLINE=1`
+
+驗證：`python -m dm selfcheck`
+
+### 8.4 代號旁邊嘅未遮內容仍可能令人估到
+
+例如 `VENDOR_003` 隔離寫住「深圳」「五金」而呢啲字冇遮，熟悉業務嘅人
+仍然估得返。後掃驗證嘅殘留警告會提示部分呢類情況（例如全名遮咗但
+簡稱漏網），但**冇辦法根治**——脫敏文件仍然需要人手過目。
+
+---
+
+## 9. 各格式覆蓋範圍
+
+| 格式 | 已涵蓋位置 |
+|---|---|
+| **.docx** | 正文段落、巢狀表格、**頁眉／頁腳**、註腳／尾註、**批註（內容 + `w:author`／`w:initials` 屬性）**、文字框、超連結顯示文字、**修訂記錄已刪文字（`w:delText`）**、`core.xml` 作者／標題、`app.xml` Company／Manager |
+| **.xlsx** | 儲存格值、**工作表名稱**、儲存格註解、defined names、頁首頁尾、超連結、活頁簿屬性 |
+| **.pptx** | 文字方塊、表格、**講者備註**、**群組圖形（遞迴）**、圖表標題、**SmartArt**（直接改 `ppt/diagrams/*.xml`）、母片／版面配置嘅公司自訂圖形 |
+| **.csv** | 所有欄位（保留原有分隔符同引號風格） |
+| **.txt / .md** | 全文；md 嘅 code block 同 inline code 有特別處理（見下） |
+
+### 格式保留
+
+docx 同 pptx 用 **run 級剪接**：文字喺檔案入面散落喺多個 run（格式邊界會
+喺中文詞中間任意切開，一個三字人名成日拆成三個 run），工具建立字元
+offset 對照表逐個 run 精準替換，每個 run 嘅格式屬性原封不動。
+
+實測：「陳大文」拆散喺粗體／斜體／紅色三個 run，替換後三個 run 嘅格式
+全部保留。
+
+### xlsx 公式儲存格：只讀不改
+
+改動公式會直接爆咗條公式（`=VLOOKUP(A1,供應商!B:C,2,0)` 入面嘅工作表名
+一改，公式即刻 `#REF!`）。所以公式 cell **唔會被替換**，但會喺 log 列出
+警告等你自己決定點處理。
+
+### Markdown code block
+
+Code block 同 inline code 內嘅內容有保護，但界線係咁劃：
+
+| | 保護區內 |
+|---|---|
+| **精準名單**（`term_lists`） | **照遮** — 真名寫喺 ``` 入面一樣會送去雲端 AI |
+| **regex 規則** | 放過 — `site_code = "V1"` 係程式識別碼，遮咗會搞爛你嘅範例 |
+| **NER 猜測** | 放過 |
+
+---
+
+## 10. 已知陷阱同設計取捨
+
+呢啲係實作過程實測揪到嘅問題。列出嚟等你日後改動時唔好踩返落去。
+
+### 10.1 Presidio 原生 `deny_list` 對中文完全失效
+
+`PatternRecognizer(deny_list=[...])` 生成嘅 regex 係：
+
+```
+(?:^|(?<=\W))(詞1|詞2)(?:(?=\W)|$)
+```
+
+要求詞語**前後必須係非文字字元**。呢個假設喺英文成立（有空格），
+但中文冇分隔符：「由陳大文主任」入面「由」同「主」都係 `\w`，
+所以**零命中**。連 ASCII 嘅「V1廠區」都中唔到（因為「廠」係 `\w`）。
+
+→ 本工具唔用 `deny_list=`，改為自己生成邊界感知 regex
+（`dm/engine/recognizers.py` 嘅 `build_term_regex()`）。
+
+### 10.2 繁體直接跑 NER 會漏人名
+
+spaCy 所有 `zh_core_web_*` 都係用**簡體** OntoNotes 訓練。實測：
+
+| 輸入 | `zh_core_web_md` | `zh_core_web_trf` |
+|---|---|---|
+| 繁體「本次審計由陳大文主任負責」 | **漏咗「陳大文」**，仲誤將「聯絡」「電話」當 PERSON | **錯切成「陳」+「大文」兩個實體** |
+| 簡體「本次审计由陈大文主任负责」 | ✓ 正確 | ✓ 正確 |
+
+→ 工具用 OpenCC `t2s` 轉簡體先跑 NER，offset 直接套返繁體原文
+（t2s 逐字 1:1，實測 107 字轉換後仍然 107 字）。
+
+### 10.3 Presidio 電話區碼唔包香港同中國
+
+`PhoneRecognizer.DEFAULT_SUPPORTED_REGIONS = ("US","GB","DE","FR","IL","IN","CA","BR")`
+
+實測漏報：`91234567`、`(852) 2345 6789`、`13812345678` — 全部揪唔到。
+而訪談記錄入面絕大部分電話都係咁寫。
+
+→ 工具換走預設 recognizer，改用 HK/CN/MO/TW 區碼，另加 regex 做第二重保險。
+
+### 10.4 Presidio 執行時會偷偷外連
+
+`EmailRecognizer` 用 `tldextract` 驗證域名，而 `tldextract` 預設會去
+publicsuffix.org **落載**最新清單。違反「零外連」要求。
+
+→ `dm/offline.py` 強制只用套件自帶 snapshot。
+
+### 10.5 相鄰代號會靜靜還原唔到
+
+兩個實體喺原文相鄰，脫敏後代號會貼住：`PERSON_001VENDOR_002`。
+如果還原嘅 regex 用 `(?<![A-Za-z0-9])` 做前導守衛，第二個代號前面係
+數字 `1`，就會配對唔到而**靜靜地還原唔到**——生產環境極難發現。
+
+→ 改用 `(?<![A-Za-z])`，照樣擋到 `MYPERSON_001` 但容許代號相鄰。
+
+### 10.6 重疊消解唔可以「自訂永遠贏」
+
+實測：信用卡號 `4111 1111 1111 1111` 被內建 `CreditCardRecognizer` 揪到
+全串 19 個字元（1.0 分，有 Luhn 校驗），同時被自訂香港電話 regex 揪到
+頭 9 個字元（0.5 分）。
+
+如果「自訂永遠贏 NER」係絕對規則，就會揀咗電話嗰個，**卡號尾十個字元
+直接洩漏**。
+
+→ 重疊消解改為**長度行先**（遮得多嗰個先係安全嗰個），長度相同先輪到
+tier 決定。
+
+### 10.7 docx 人名藏喺 XML 屬性
+
+批註嘅 `w:author`／`w:initials`、修訂記錄嘅 `w:ins`／`w:del` 作者屬性
+都會原原本本寫住真名。只掃 `w:t` 文字節點嘅話，文件內容遮到乾乾淨淨，
+但 XML 屬性仍然大字寫住個名。
+
+→ 工具將呢啲屬性當成普通 `TextSegment` 處理，一樣過 vault 遮蔽。
+
+### 10.8 中文 NER 常見詞誤判
+
+- 「程式碼」→ PERSON 0.85 分（「程」係姓氏）
+- 「張單係」→ PERSON（「張」係姓氏；呢個仲會**搞亂原文語意**，令收到
+  文件嘅 AI 讀唔明）
+
+→ 兩重處理：中文虛詞過濾（真實姓名唔會含「係」「嘅」「話」等字）+
+`never_mask` allow list。
+
+---
+
+## 11. 疑難排解
+
+### 模型載入失敗
+
+```
+RuntimeError: 載入唔到 spaCy 模型 'zh_core_web_md'
+```
+
+跑 `./bootstrap.sh`，或者手動：
+
+```bash
+pip install https://github.com/explosion/spacy-models/releases/download/\
+zh_core_web_md-3.8.0/zh_core_web_md-3.8.0-py3-none-any.whl
+```
+
+### Exit code 2：後掃驗證揪到殘留
+
+```
+❌ 底稿.docx — 後掃驗證揪到 1 處殘留，輸出檔已刪除：
+     '黃美儀' @ docx:footnotes.p[1] — …本項目由黃美儀覆核…
+```
+
+**呢個係控制正常運作，唔係 bug。** 代表有個位置脫敏流程冇覆蓋到。
+輸出檔已經刪咗，唔會俾人誤用。
+
+處理：睇個 locator 知道係邊個位置，然後：
+- 如果係新格式位置 → 要擴充對應嘅 handler
+- 如果係字典覆蓋缺口 → 將個詞加入 `custom_recognizers.yaml` 再跑過
+
+### Exit code 2：`abort` 政策觸發
+
+你設咗 `low_score_policy: abort`，代表有低信心項目未經人手覆核。
+睇 `output/review_queue.xlsx` 逐項確認，然後加入字典或者 `never_mask`，
+再跑過。
+
+### 繁體文件準確率好差
+
+檢查 OpenCC 有冇裝：
+
+```bash
+python -m dm selfcheck    # 應該見到「OpenCC : ✓ 已安裝」
+```
+
+冇裝嘅話繁簡正規化會靜靜地退化成 no-op，準確率會明顯跌。
+
+### 太多誤報
+
+1. 睇 `output/review_queue.xlsx` 揾出重複出現嘅誤報詞
+2. 加入 `config/settings.yaml` 嘅 `never_mask`
+3. 如果係某條自訂 regex 太貪婪，調低佢個 `score` 或者收緊個 pattern
+
+### 太多漏報
+
+1. 揾出漏咗嘅實體類型
+2. 加入 `config/custom_recognizers.yaml`（精準名單用 `term_lists`）
+3. 考慮切換 `--profile accurate`
+4. 如果係整類嘢漏晒，可能要調低 `mask_floor`
+
+---
+
+## 專案結構
+
+```
+dm/
+  offline.py            離線加固（必須喺 import presidio 之前呼叫）
+  config.py             設定檔載入
+  cli.py                命令列介面
+  pipeline.py           脫敏／還原主流程
+  verify.py             後掃驗證
+  reporting.py          log + 覆核清單
+  engine/
+    zh_normalize.py     繁簡正規化 + offset 對齊
+    recognizers.py      自訂 recognizer（邊界感知 regex）
+    nlp.py              Presidio NlpEngine 建構
+    analyzer.py         偵測層（重疊消解 + 門檻分流）
+    operator.py         deterministic 替換 operator
+  vault/
+    store.py            SQLite vault
+    export.py           mapping table 匯出 + AES-256 加密
+  io/
+    base.py             TextSegment 抽象（整個設計嘅樞紐）
+    docx_io.py / xlsx_io.py / pptx_io.py / csv_io.py / text_io.py
+config/
+  settings.yaml             門檻、政策、allow list
+  custom_recognizers.yaml   ★ 你日常維護嘅公司字典
+demo/                   假資料生成 + ground truth
+benchmark/              對比報告
+tests/                  86 個測試
+```
+
+### 跑測試
+
+```bash
+.venv/bin/python -m pytest tests/ -q
+```
+
+### 重新生成對比報告
+
+```bash
+.venv/bin/python demo/generate_demo.py
+.venv/bin/python benchmark/run_benchmark.py light accurate
+```
+
+---
+
+## 授權同免責
+
+- 所有 demo 資料（`demo/seed_entities.yaml`、`demo/fixtures/`）**全部係虛構假資料**，
+  唔涉及任何真實公司或人物。
+- 呢個工具係**輔助控制**，唔係保證。脫敏後嘅文件喺送出之前
+  **仍然需要人手過目**——尤其係代號旁邊未遮嘅上下文可能足以令人再識別。
