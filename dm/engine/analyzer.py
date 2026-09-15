@@ -19,8 +19,14 @@ from dm.offline import harden
 harden()
 
 from presidio_analyzer import AnalyzerEngine, RecognizerResult  # noqa: E402
+from presidio_analyzer.predefined_recognizers import PhoneRecognizer  # noqa: E402
 
 # 重疊且分數／tier 都相同時嘅打和規則：愈前愈優先
+# 大中華區電話區碼。Presidio 嘅 PhoneRecognizer 預設只認
+# ("US","GB","DE","FR","IL","IN","CA","BR")——香港同中國都唔喺入面，
+# 所以裸嘅本地號碼（91234567、13812345678）會完全漏報。
+PHONE_REGIONS = ("HK", "CN", "MO", "TW", "SG", "GB", "US")
+
 ENTITY_PRIORITY = [
     "HK_ID", "CN_ID", "USCC", "BANK_ACCOUNT", "EMPLOYEE_ID", "CONTRACT_NO",
     "EMAIL_ADDRESS", "PHONE_NUMBER", "CREDIT_CARD", "IBAN_CODE", "IP_ADDRESS",
@@ -78,6 +84,8 @@ class MaskingAnalyzer:
             supported_languages=[settings.language],
             default_score_threshold=0.0,   # 門檻由我哋自己嘅 policy 控制
         )
+        self._install_regional_phone_recognizer()
+
         for rec in self.custom.recognizers:
             self.engine.registry.add_recognizer(rec)
 
@@ -93,6 +101,33 @@ class MaskingAnalyzer:
 
         # 統計：有幾多段文字因為繁簡轉換退化
         self.degraded_segments = 0
+
+    # ------------------------------------------------------------------
+    def _install_regional_phone_recognizer(self) -> None:
+        """換走預設 PhoneRecognizer，改用認得香港／中國號碼嗰個。
+
+        實測（未修復前）::
+
+            "手機 +852 9123 4567"   → 揪到（有國際碼）
+            "聯絡電話 91234567"      → 漏報
+            "電話：(852) 2345 6789"  → 漏報
+            "內地聯絡 13812345678"   → 漏報
+
+        訪談記錄入面絕大部分電話都係裸本地號碼，所以呢個預設值
+        對香港審計場景嚟講係一個嚴重嘅漏報缺口。
+        """
+        registry = self.engine.registry
+        registry.recognizers = [
+            r for r in registry.recognizers if not isinstance(r, PhoneRecognizer)
+        ]
+        registry.add_recognizer(
+            PhoneRecognizer(
+                supported_language=self.settings.language,
+                supported_regions=PHONE_REGIONS,
+                context=["電話", "电话", "手機", "手机", "聯絡", "联络", "傳真",
+                         "传真", "phone", "mobile", "tel", "contact"],
+            )
+        )
 
     # ------------------------------------------------------------------
     def analyze(self, text: str) -> list[Detection]:

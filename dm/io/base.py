@@ -24,8 +24,16 @@ class TextSegment:
     ``pptx:slide[3].notes``。會寫入 mapping table 嘅「首次出現位置」，
     亦係後掃驗證報告 pinpoint 問題嘅依據。"""
 
-    write: Callable[[str], None]
-    """寫回 callback。格式保留（docx 嘅 run 結構等）由 handler 自己負責。"""
+    write: Callable[[list[tuple[int, int, str]]], None]
+    """寫回 callback，收到嘅係 ``[(start, end, 新文字), ...]`` 替換區間清單。
+
+    **點解係區間而唔係最終字串**：docx 一個段落嘅文字散落喺多個 ``w:r`` run
+    入面（格式邊界會喺中文詞中間任意切開）。handler 必須知道每個替換
+    **落喺邊個字元範圍**，先可以逐個 run 精準剪接而唔破壞 ``w:rPr``
+    （粗體／顏色／字型）。如果只收到最終字串，就要靠 diff 去猜，好脆弱。
+
+    純文字 handler 直接呼叫 :func:`apply_replacements` 就得。
+    """
 
     protected_ranges: list[tuple[int, int]] = field(default_factory=list)
     """唔可以替換嘅區間（例如 Markdown code block）。落喺呢啲範圍嘅偵測會被丟棄。"""

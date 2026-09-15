@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from dm.io.base import TextSegment
+from dm.io.base import TextSegment, apply_replacements
 
 # ``` 或 ~~~ 圍住嘅 fenced code block（含語言標籤）
 _FENCE = re.compile(r"^([ \t]*)(`{3,}|~{3,})[^\n]*\n.*?^\1\2[ \t]*$", re.M | re.S)
@@ -50,8 +50,8 @@ class TextHandler:
         self.content = self.path.read_text(encoding="utf-8")
 
     def segments(self) -> list[TextSegment]:
-        def _write(new_text: str) -> None:
-            self.content = new_text
+        def _write(replacements: list[tuple[int, int, str]]) -> None:
+            self.content = apply_replacements(self.content, replacements)
 
         protected = (
             markdown_protected_ranges(self.content) if self.is_markdown else []

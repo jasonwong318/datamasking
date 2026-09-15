@@ -172,8 +172,7 @@ class Masker:
                 if self.analyzer.is_low_confidence(d):
                     result.review_items.append(rec)
 
-            new_text = self._anonymize(seg, to_mask, src)
-            seg.write(new_text)
+            seg.write([(d.start, d.end, codes[d.start]) for d in to_mask])
 
         # ---- metadata 清洗（docx 作者／公司係經典洩漏點）----
         result.metadata_actions = handler.scrub_metadata()
@@ -192,8 +191,16 @@ class Masker:
         return result
 
     # ------------------------------------------------------------------
-    def _anonymize(self, seg: TextSegment, detections: list[Detection], src: Path) -> str:
-        """用 Presidio Anonymizer + deterministic operator 做替換。"""
+    def anonymize_text(
+        self, text: str, detections: list[Detection], src: Path, locator: str = ""
+    ) -> str:
+        """用 Presidio Anonymizer + deterministic operator 替換一段**純文字**。
+
+        ``mask_file()`` 嘅主路徑係用區間交俾各格式 handler 自己剪接
+        （因為 docx/pptx 需要逐個 run 處理先保得住格式）。呢個方法係
+        純文字捷徑，亦都係 Presidio Anonymizer 整合嘅參考實作，
+        benchmark 同測試會用到。"""
+        seg = TextSegment(text=text, locator=locator, write=lambda _: None)
         results = [
             RecognizerResult(
                 entity_type=d.entity_type, start=d.start, end=d.end, score=d.score
@@ -288,11 +295,11 @@ class Restorer:
         handler = get_handler(src)
 
         for seg in handler.segments():
-            new_text, restored, unknown = self._restore_text(seg.text)
+            spans, restored, unknown = self._restore_spans(seg.text)
             result.restored.update(restored)
             result.unknown_codes.update(unknown)
-            if new_text != seg.text:
-                seg.write(new_text)
+            if spans:
+                seg.write(spans)
 
         out = Path(output_path) if output_path else src.with_name(
             f"{src.stem.removesuffix('_masked')}_restored{src.suffix}"
@@ -302,17 +309,22 @@ class Restorer:
         result.output = out
         return result
 
-    def _restore_text(self, text: str) -> tuple[str, Counter, Counter]:
+    def _restore_spans(
+        self, text: str
+    ) -> tuple[list[tuple[int, int, str]], Counter, Counter]:
+        """搵出所有代號並算出替換區間（同 mask 側一樣嘅介面）。"""
         restored: Counter = Counter()
         unknown: Counter = Counter()
+        spans: list[tuple[int, int, str]] = []
 
-        def _sub(m: re.Match[str]) -> str:
+        for m in self.pattern.finditer(text):
             code = f"{m.group(1).upper()}_{m.group(2)}"
             entry = self.vault.lookup(code)
             if entry is None:
+                # AI 幻覺出嚟嘅代號：原封不動保留，但記入警告
                 unknown[code] += 1
-                return m.group(0)  # 唔識就原封不動保留
+                continue
             restored[entry.entity_type] += 1
-            return entry.canonical
+            spans.append((m.start(), m.end(), entry.canonical))
 
-        return self.pattern.sub(_sub, text), restored, unknown
+        return spans, restored, unknown
