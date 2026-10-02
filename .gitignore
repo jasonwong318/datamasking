@@ -1,10 +1,19 @@
-# ★ Vault 係再識別嘅鑰匙，永遠唔好入 git
-vault/
-output/
+# ---------------------------------------------------------------------------
+# 資料目錄 —— 用前置斜線錨定 repo 根目錄。
+#
+# 寫 `vault/`（冇斜線）會配對**任何深度**叫 vault 嘅目錄，
+# 曾經因此將原始碼套件 dm/vault/ 一併無聲排除，
+# 令推上去嘅 repo 缺檔、新 clone 跑唔到。
+# tests/test_packaging.py 會守住呢類問題。
+# ---------------------------------------------------------------------------
+
+# ★ vault 存放 mapping table，係再識別嘅鑰匙，永遠唔好入 git
+/vault/
+/output/
 *.db
 
 .venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
-demo/fixtures/
+/demo/fixtures/
