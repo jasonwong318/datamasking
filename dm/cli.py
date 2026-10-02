@@ -276,21 +276,89 @@ def cmd_review(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+# 本工具驗證過嘅 Python 版本範圍。
+#
+# 上限唔係保守——`spacy-pkuseg`（zh_core_web_md 嘅中文分詞器硬依賴）
+# 最新版 1.0.1 只出到 cp313 wheel。喺 3.14 上 pip 會嘗試由原始碼編譯，
+# 需要 C compiler，公司電腦基本上一定失敗。
+MIN_PYTHON = (3, 9)
+MAX_PYTHON_EXCLUSIVE = (3, 14)
+
+
+def _check_python_version() -> list[str]:
+    """回傳 Python 版本相關嘅問題（空 list = 冇問題）。"""
+    v = sys.version_info
+    print(f"Python     : {v.major}.{v.minor}.{v.micro}  ({sys.executable})")
+    if (v.major, v.minor) >= MAX_PYTHON_EXCLUSIVE:
+        return [
+            f"Python {v.major}.{v.minor} 太新。`spacy-pkuseg`（中文分詞器）"
+            f"未有對應嘅預編譯 wheel，安裝中文模型會失敗。"
+            f"請用 Python 3.9–3.13（Windows：`py -3.12 -m venv --clear .venv`）。"
+        ]
+    if (v.major, v.minor) < MIN_PYTHON:
+        return [
+            f"Python {v.major}.{v.minor} 太舊，需要 3.9 或以上。"
+        ]
+    return []
+
+
+def _check_model(profile: str, model: str) -> list[str]:
+    """檢查一個模型：係咪真係冇裝、定係裝咗但載入失敗。
+
+    之前呢度用 `try: __import__(model) except ImportError:` 一概報「未安裝」，
+    結果喺 venv 混合咗兩個 Python 版本時（numpy 二進位不兼容會拋
+    ImportError），畫面顯示「未安裝」而把人推去重裝一個明明已經裝好嘅
+    78MB 套件。**最需要資訊嘅時候隱藏咗資訊。**
+
+    所以現在分三種狀態處理，並且真正 `spacy.load()` 跑一次偵測——
+    import 成功唔代表模型用得。
+    """
+    import importlib.util
+
+    if importlib.util.find_spec(model) is None:
+        print(f"模型 {profile:<10}: · {model} 未安裝")
+        return []
+
+    try:
+        import spacy
+
+        nlp = spacy.load(model)
+        doc = nlp("本次审计由陈大文主任负责")
+        names = [e.text for e in doc.ents]
+        print(
+            f"模型 {profile:<10}: ✓ {model} 已安裝並載入成功"
+            + (f"（試偵測：{', '.join(names)}）" if names else "（試偵測：無結果）")
+        )
+        return []
+    except Exception as exc:  # noqa: BLE001 - 要把真正錯誤顯示出嚟
+        print(f"模型 {profile:<10}: ❌ {model} 已安裝但**載入失敗**")
+        print(f"             {type(exc).__name__}: {exc}".replace("\n", " ")[:400])
+        hint = (
+            "             提示：venv 可能混合咗兩個 Python 版本嘅二進位套件。"
+            "用 `python -m venv --clear .venv` 徹底重建再重裝。"
+            if "numpy" in str(exc) or "C-extension" in str(exc)
+            else "             用上面嘅錯誤訊息排查；唔係「未安裝」問題。"
+        )
+        print(hint)
+        return [f"{model} 載入失敗：{type(exc).__name__}"]
+
+
 def cmd_selfcheck(args: argparse.Namespace) -> int:
     print(f"脫敏工具 v{__version__}")
     print()
-    problems = assert_offline_ready()
-    print("離線加固：", "✓ 正常" if not problems else "❌ 有問題")
-    for p in problems:
+
+    problems = _check_python_version()
+    print()
+
+    offline_problems = assert_offline_ready()
+    print("離線加固：", "✓ 正常" if not offline_problems else "❌ 有問題")
+    for p in offline_problems:
         print("   -", p)
+    problems += offline_problems
 
     print()
     for profile, model in PROFILE_MODELS.items():
-        try:
-            __import__(model)
-            print(f"模型 {profile:<10}: ✓ {model} 已安裝")
-        except ImportError:
-            print(f"模型 {profile:<10}: · {model} 未安裝")
+        problems += _check_model(profile, model)
 
     print()
     try:
@@ -307,7 +375,11 @@ def cmd_selfcheck(args: argparse.Namespace) -> int:
         print("OpenCC     : ✓ 已安裝（繁簡正規化可用）")
     except Exception:
         print("OpenCC     : ❌ 未安裝，繁體文件準確率會明顯下降")
+        problems.append("OpenCC 未安裝")
 
+    if problems:
+        print()
+        print(f"❌ 發現 {len(problems)} 個問題，見上面說明")
     return EXIT_OK if not problems else EXIT_ERROR
 
 

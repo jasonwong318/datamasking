@@ -57,14 +57,63 @@
 
 ## 2. 安裝
 
-### 2.1 一鍵安裝
+### 2.1 支援嘅 Python 版本：3.9 – 3.13
+
+**唔支援 Python 3.14+。** 唔係保守——中文分詞器 `spacy-pkuseg`（`zh_core_web_md`
+嘅硬依賴）最新版 1.0.1 只出到 `cp313` wheel。喺 3.14 上 pip 會嘗試由原始碼
+編譯，需要 C compiler，公司電腦基本上一定失敗。
+
+`bootstrap.sh` / `bootstrap.ps1` 會喺開始時就擋住唔支援嘅版本並講明原因。
+
+### 2.2 一鍵安裝
+
+**Windows（PowerShell）**
+
+```powershell
+cd "$HOME\datamasking"      # ★ 一定要喺 repo 根目錄執行
+.\bootstrap.ps1              # light profile（約 100MB）
+.\bootstrap.ps1 accurate     # accurate profile（約 2GB，含 torch）
+.\bootstrap.ps1 -Clear       # 強制徹底重建 venv
+```
+
+`bootstrap.ps1` 會自動由 `py --list` 揀一個 3.9–3.13 嘅版本。
+
+**Linux / macOS**
 
 ```bash
 ./bootstrap.sh              # light profile（約 100MB）
 ./bootstrap.sh accurate     # accurate profile（約 2GB，含 torch）
+
+PYTHON=python3.12 ./bootstrap.sh    # 指定特定版本
 ```
 
-### 2.2 兩個 profile 點揀
+### 2.3 Windows 同 Unix 嘅路徑差異
+
+| | Linux / macOS | **Windows** |
+|---|---|---|
+| Python | `.venv/bin/python` | `.venv\Scripts\python.exe` |
+| 設環境變數 | `DM_VAULT_PASSWORD='x' cmd` | `$env:DM_VAULT_PASSWORD = "x"`（另一行先行 cmd） |
+| 路徑分隔 | `demo/fixtures` | `demo\fixtures` |
+| 簡寫 | （直接用 `.venv/bin/python -m dm`） | `.\dm.cmd mask ...` |
+
+Windows 用戶建議用 `dm.cmd` 簡寫：
+
+```powershell
+.\dm.cmd selfcheck
+.\dm.cmd mask --input 底稿.docx --project 2026Q1審計
+.\dm.cmd restore --input AI輸出.docx --project 2026Q1審計
+```
+
+> 喺 `cmd.exe` 入面可以直接打 `dm mask ...`（PATHEXT 會自動補 `.cmd`）。
+> PowerShell 要打 `.\dm.cmd`，因為 repo 根目錄有個同名嘅 `dm\` 套件目錄。
+
+**中文輸出亂碼**：喺 PowerShell 先打一次
+
+```powershell
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+```
+
+### 2.4 兩個 profile 點揀
 
 | | `light` | `accurate` |
 |---|---|---|
@@ -80,7 +129,7 @@
 
 切換 profile：改 `config/settings.yaml` 嘅 `profile:`，或者用 `--profile accurate`。
 
-### 2.3 離線／受限網絡環境
+### 2.5 離線／受限網絡環境
 
 工具本身執行時零外連，但**安裝**需要落載套件同模型。喺有網絡嘅機器上：
 
@@ -97,7 +146,7 @@ pip install --no-index --find-links wheels/ -r requirements-light.txt
 pip install zh_core_web_md-3.8.0-py3-none-any.whl
 ```
 
-### 2.4 確認安裝正確
+### 2.6 確認安裝正確
 
 ```bash
 .venv/bin/python -m dm selfcheck
@@ -568,6 +617,53 @@ zh_core_web_md-3.8.0/zh_core_web_md-3.8.0-py3-none-any.whl
 睇 `output/review_queue.xlsx` 逐項確認，然後加入字典或者 `never_mask`，
 再跑過。
 
+### `No such file or directory: 'requirements-light.txt'`
+
+你唔喺 repo 根目錄。先 `cd` 入去：
+
+```powershell
+cd "$HOME\datamasking"
+Get-ChildItem requirements-light.txt    # 確認入對
+```
+
+### `Importing the numpy C-extensions failed` / `cp314-win_amd64.pyd` 不兼容
+
+venv 混合咗兩個 Python 版本嘅二進位套件。成因：`python -m venv` 對住一個
+**已存在**嘅目錄唔會清走 `site-packages`，只換 interpreter，所以舊版本編譯
+嘅套件會留低。
+
+```powershell
+Remove-Item -Recurse -Force .venv
+.\bootstrap.ps1                  # 會自動用 --clear 重建
+```
+
+驗證乾淨：
+
+```powershell
+Get-ChildItem .venv\Lib\site-packages -Recurse -Filter "*cp314*" | Measure-Object
+# Count 要係 0
+```
+
+`bootstrap.sh` / `bootstrap.ps1` 現在會讀 `.venv/pyvenv.cfg` 驗證版本，
+唔符合就直接報錯而唔會靜靜沿用。
+
+### 模型下載失敗（SSL / proxy）
+
+公司電腦常有 SSL 檢查（Zscaler / Netskope 之類），pip 信唔過個證書。
+瀏覽器會信公司根證書，所以改用瀏覽器下載：
+
+1. 開呢條連結下載約 78MB 嘅 `.whl`：
+
+```
+https://github.com/explosion/spacy-models/releases/download/zh_core_web_md-3.8.0/zh_core_web_md-3.8.0-py3-none-any.whl
+```
+
+2. 由本機安裝：
+
+```powershell
+.venv\Scripts\python.exe -m pip install "$HOME\Downloads\zh_core_web_md-3.8.0-py3-none-any.whl"
+```
+
 ### 繁體文件準確率好差
 
 檢查 OpenCC 有冇裝：
@@ -618,9 +714,11 @@ dm/
 config/
   settings.yaml             門檻、政策、allow list
   custom_recognizers.yaml   ★ 你日常維護嘅公司字典
+bootstrap.sh / bootstrap.ps1  安裝（含 Python 版本同 venv 一致性守衛）
+dm.cmd                   Windows 指令簡寫
 demo/                   假資料生成 + ground truth
 benchmark/              對比報告
-tests/                  86 個測試
+tests/                  測試（含 test_packaging.py：守住交付物完整性）
 ```
 
 ### 跑測試
