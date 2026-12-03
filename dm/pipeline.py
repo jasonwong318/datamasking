@@ -16,7 +16,7 @@ from dm.config import RecognizerConfig, Settings
 from dm.engine.analyzer import Detection, MaskingAnalyzer, force_whole_span
 from dm.engine.operator import DeterministicReplace
 from dm.export.model import ExportOptions
-from dm.io.base import TextSegment, get_handler
+from dm.io.base import TextSegment, apply_replacements, get_handler
 from dm.naming import OutputNamer
 from dm.offline import harden
 from dm.vault import Vault
@@ -370,8 +370,9 @@ def build_code_pattern(entity_types: list[str]) -> re.Pattern[str]:
     if not entity_types:
         return re.compile(r"(?!x)x")  # 永不匹配
     alts = "|".join(re.escape(t) for t in sorted(entity_types, key=len, reverse=True))
+    # ``(?:\\)?_``：Markdown 會將 ``_`` 轉義做 ``\\_``，AI 回覆成日照抄
     return re.compile(
-        rf"(?<![A-Za-z])({alts})_([0-9]{{3,}})(?![0-9])", re.IGNORECASE
+        rf"(?<![A-Za-z])({alts})(?:\\)?_([0-9]{{3,}})(?![0-9])", re.IGNORECASE
     )
 
 
@@ -407,6 +408,14 @@ class Restorer:
         handler.save(out)
         result.output = out
         return result
+
+    def restore_text(self, text: str) -> tuple[str, Counter, Counter]:
+        """還原一段貼上嚟嘅文字（例如 AI 回覆）。
+
+        回傳（還原後文字、按類型還原數、未知代號）。
+        """
+        spans, restored, unknown = self._restore_spans(text)
+        return apply_replacements(text, spans), restored, unknown
 
     def _restore_spans(
         self, text: str
