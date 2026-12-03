@@ -41,6 +41,12 @@ policy:
   #       確實需要遮金額先開呢個掣。
   mask_amounts: false
 
+  # 日期脫敏：預設關閉。
+  # 理由：合同同底稿分析好依賴日期（生效日、付款時序），日期本身好少識別到人；
+  #       而且中文 NER 認日期好唔穩定（「30 日」「信用期」都會當日期），
+  #       開咗會將條款同金額拆到亂晒。確實需要先開（或者用 --mask-dates）。
+  mask_dates: false
+
   # 脫敏完成後重新讀取輸出檔回掃驗證（強烈建議開啟）
   post_mask_verify: true
 
@@ -51,11 +57,15 @@ entities:
   - LOCATION
   - EMAIL_ADDRESS
   - PHONE_NUMBER
-  - DATE_TIME
   - IP_ADDRESS
   - IBAN_CODE
   - CREDIT_CARD      # 報銷單／差旅費審計會用到，工具會自動註冊去中文
   - URL
+
+# 呢啲 entity type 只有喺 policy.mask_dates = true 先會啟用
+# （寫咗喺上面 entities 都一樣，以 mask_dates 為準）
+date_entities:
+  - DATE_TIME
 
 # 呢啲 entity type 只有喺 policy.mask_amounts = true 先會啟用
 amount_entities:

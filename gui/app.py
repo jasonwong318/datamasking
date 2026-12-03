@@ -26,9 +26,12 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
 from dm import __version__  # noqa: E402
+from dm.ai_brief import build_ai_brief  # noqa: E402
 from dm.config import PROFILE_MODELS, RecognizerConfig, Settings  # noqa: E402
+from dm.errors import failure_reason  # noqa: E402
 from dm.io.base import SUPPORTED_SUFFIXES  # noqa: E402
 from dm.offline import assert_offline_ready  # noqa: E402
+from dm.pipeline import KEEP_FORMAT_WARNING  # noqa: E402
 
 UPLOAD_TYPES = sorted(s.lstrip(".") for s in SUPPORTED_SUFFIXES)
 
@@ -38,8 +41,10 @@ UPLOAD_TYPES = sorted(s.lstrip(".") for s in SUPPORTED_SUFFIXES)
 # ---------------------------------------------------------------------------
 @st.cache_resource(show_spinner="載入 NER 模型中…")
 def _load_masker(profile: str, mask_floor: float, confident: float,
-                 policy: str, mask_amounts: bool, project: str,
-                 output_dir: str, vault_dir: str):
+                 policy: str, mask_amounts: bool, mask_dates: bool, project: str,
+                 output_dir: str, vault_dir: str, keep_format: bool,
+                 include_hidden: bool, include_comments: bool):
+    from dm.export.model import ExportOptions
     from dm.pipeline import Masker
     from dm.vault import Vault
 
@@ -49,11 +54,19 @@ def _load_masker(profile: str, mask_floor: float, confident: float,
     settings.policy.confident = confident
     settings.policy.low_score_policy = policy
     settings.policy.mask_amounts = mask_amounts
+    settings.policy.mask_dates = mask_dates
     settings.output_dir = Path(output_dir)
     settings.vault_dir = Path(vault_dir)
 
     vault = Vault(Path(vault_dir) / f"{_safe(project)}.db", project)
-    return Masker(settings, RecognizerConfig.load(), vault), settings, vault
+    masker = Masker(
+        settings, RecognizerConfig.load(), vault,
+        mode="keep" if keep_format else "ai",
+        export_options=ExportOptions(
+            include_hidden=include_hidden, include_comments=include_comments,
+        ),
+    )
+    return masker, settings, vault
 
 
 def _load_restorer(project: str, vault_dir: str):
@@ -101,12 +114,15 @@ with st.sidebar:
     st.header("設定")
 
     project = st.text_input(
-        "專案名稱", value="DEFAULT",
+        "專案名稱", value="DEFAULT", key="project",
         help="同一專案跨檔案、跨日期共用同一套代號。"
              "分批餵文件俾 AI 嘅話，一定要用同一個專案名。",
     )
+    _profiles = sorted(PROFILE_MODELS)
+    _default_profile = Settings.load().profile
     profile = st.selectbox(
-        "NER profile", sorted(PROFILE_MODELS),
+        "NER profile", _profiles, key="profile",
+        index=_profiles.index(_default_profile) if _default_profile in _profiles else 0,
         help="light = zh_core_web_md（快）｜accurate = zh_core_web_trf（準，需 torch）",
     )
 
@@ -130,10 +146,33 @@ with st.sidebar:
         "連金額都遮", value=False,
         help="預設唔遮：遮咗銀碼，個 AI 就做唔到分析性覆核",
     )
+    mask_dates = st.checkbox(
+        "連日期都遮", value=False, key="mask_dates",
+        help="預設唔遮：合同同底稿分析靠日期（生效日、付款時序）",
+    )
+
+    st.subheader("輸出")
+    st.caption(
+        "預設輸出「AI 版本」：Word／PPT 變 Markdown、Excel 變淨係有值嘅乾淨檔。"
+        "圖片、圖表數據、內嵌物件唔會輸出。"
+    )
+    keep_format = st.checkbox(
+        "保留原格式（唔建議上載俾 AI）", value=False, key="keep_format",
+        help="輸出原本嘅 docx／xlsx／pptx。圖片、圖表數據、內嵌物件等唔會處理，"
+             "可能仲有敏感資料。",
+    )
+    include_hidden = st.checkbox(
+        "包括隱藏內容", value=False, key="include_hidden",
+        help="隱藏文字、隱藏投影片、隱藏工作表都輸出（照樣脫敏）",
+    )
+    include_comments = st.checkbox(
+        "輸出批註", value=True, key="include_comments",
+        help="Word 批註放喺文件尾；批註人名會脫敏",
+    )
 
     st.divider()
     output_dir = st.text_input("輸出目錄", value=str(REPO / "output"))
-    vault_dir = st.text_input("Vault 目錄", value=str(REPO / "vault"))
+    vault_dir = st.text_input("Vault 目錄", value=str(REPO / "vault"), key="vault_dir")
 
     st.divider()
     st.caption(
@@ -153,14 +192,19 @@ with tab_mask:
 
     if uploaded and st.button("開始脫敏", type="primary"):
         masker, settings, vault = _load_masker(
-            profile, mask_floor, confident, policy, mask_amounts,
-            project, output_dir, vault_dir,
+            profile, mask_floor, confident, policy, mask_amounts, mask_dates,
+            project, output_dir, vault_dir, keep_format,
+            include_hidden, include_comments,
         )
         results = []
         for item in uploaded:
             src = _save_upload(item)
             with st.spinner(f"處理 {item.name} …"):
-                result = masker.mask_file(src)
+                try:
+                    result = masker.mask_file(src)
+                except Exception as exc:  # 一個壞檔唔可以拖死成批
+                    st.error(f"**{item.name}** — 處理失敗：{failure_reason(exc)}")
+                    continue
             results.append((item.name, result))
 
         for name, result in results:
@@ -182,6 +226,14 @@ with tab_mask:
                 st.success(
                     f"**{name}** → `{result.output.name}` ｜ "
                     f"遮蔽 {sum(result.stats.values())} 項"
+                )
+            if KEEP_FORMAT_WARNING in result.warnings:
+                st.warning(KEEP_FORMAT_WARNING)
+            if result.dropped:
+                st.caption("AI 睇唔到嘅內容（冇輸出）")
+                st.dataframe(
+                    [{"項目": k, "數量": v} for k, v in result.dropped.most_common()],
+                    hide_index=True, use_container_width=True,
                 )
 
             col1, col2 = st.columns([1, 1])
@@ -215,9 +267,10 @@ with tab_mask:
                 with st.expander(f"殘留警告（{len(result.residual_warnings)} 項）"):
                     for warning in result.residual_warnings:
                         st.text(warning)
-            if result.warnings:
-                with st.expander(f"其他警告（{len(result.warnings)} 項）"):
-                    for warning in result.warnings:
+            other = [w for w in result.warnings if w != KEEP_FORMAT_WARNING]
+            if other:
+                with st.expander(f"其他警告（{len(other)} 項）"):
+                    for warning in other:
                         st.text(warning)
             if result.metadata_actions:
                 with st.expander("Metadata 清洗"):
@@ -244,6 +297,7 @@ with tab_mask:
             settings.output_dir / "processing_log.txt",
             [(r, r.verify) for _, r in results],
             settings, project, vault=vault,
+            mode="keep" if keep_format else "ai",
         )
         write_review_queue(
             settings.output_dir / "review_queue.xlsx",
@@ -259,12 +313,41 @@ with tab_mask:
             f"- 覆核清單：`{settings.output_dir / 'review_queue.xlsx'}`"
         )
 
+        st.subheader("俾 AI 嘅使用說明")
+        st.caption("複製呢段，貼落 AI 對話開頭")
+        st.code(build_ai_brief(vault.stats().keys()), language=None)
+
 # ---------------------------------------------------------------------------
 with tab_restore:
     st.caption(
         "將已脫敏文件、或者雲端 AI 嘅輸出，入面嘅代號還原做真實名稱。"
         "需要脫敏時產生嘅同一個專案 vault。"
     )
+    st.subheader("貼上 AI 回覆")
+    paste = st.text_area(
+        "貼上 AI 回覆", key="restore_paste", height=200,
+        help="直接貼 Claude／Gemini 嘅回覆，代號會還原做真實名稱（只喺本機處理）",
+    )
+    if st.button("還原文字", key="restore_paste_btn") and paste.strip():
+        restorer, db = _load_restorer(project, vault_dir)
+        if restorer is None:
+            st.error(f"搵唔到專案 `{project}` 嘅 vault：`{db}`")
+        else:
+            restored_text, _counts, unknown = restorer.restore_text(paste)
+            restorer.vault.close()
+            st.code(restored_text, language=None)
+            st.download_button(
+                "下載 .md", data=restored_text, file_name="restored.md",
+                key="restore_paste_dl",
+            )
+            if unknown:
+                st.warning(
+                    "有代號喺 vault 搵唔到（可能係 AI 幻覺出嚟嘅），原封不動保留咗："
+                    + "、".join(f"{code} × {n}" for code, n in unknown.most_common())
+                )
+
+    st.divider()
+    st.subheader("還原檔案")
     restore_upload = st.file_uploader(
         "揀檔案", type=UPLOAD_TYPES, accept_multiple_files=True,
         key="restore_upload",

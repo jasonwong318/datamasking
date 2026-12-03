@@ -26,6 +26,7 @@ class Policy:
     low_score_policy: str = "mask"       # mask | hold | abort
     traditional_to_simplified: bool = True
     mask_amounts: bool = False
+    mask_dates: bool = False
     post_mask_verify: bool = True
 
     def __post_init__(self) -> None:
@@ -47,6 +48,7 @@ class Settings:
     policy: Policy = field(default_factory=Policy)
     entities: list[str] = field(default_factory=list)
     amount_entities: list[str] = field(default_factory=list)
+    date_entities: list[str] = field(default_factory=list)
     never_mask: list[str] = field(default_factory=list)
     output_dir: Path = field(default_factory=lambda: REPO_ROOT / "output")
     vault_dir: Path = field(default_factory=lambda: REPO_ROOT / "vault")
@@ -75,6 +77,7 @@ class Settings:
             policy=Policy(**(raw.get("policy") or {})),
             entities=list(raw.get("entities") or []),
             amount_entities=list(raw.get("amount_entities") or []),
+            date_entities=list(raw.get("date_entities", ["DATE_TIME"]) or []),
             never_mask=list(raw.get("never_mask") or []),
             output_dir=_resolve("output_dir", "output"),
             vault_dir=_resolve("vault_dir", "vault"),

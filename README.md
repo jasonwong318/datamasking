@@ -1,18 +1,25 @@
 # 內部審計敏感文件脫敏工具
 
-將公司敏感文件（審計底稿、訪談記錄、供應商盡調報告、關連交易文件）交俾
-雲端 AI 分析之前先做脫敏，分析完再一鍵還原。
+將公司敏感文件（合同、審計底稿、訪談記錄、供應商盡調報告、關連交易文件）
+交俾雲端 AI（Claude、Gemini 等）分析之前先做脫敏，分析完再一鍵還原。
 
 **完全本地執行，零外連。** 底層用 Microsoft Presidio 做 PII 識別引擎，
 上面加咗三層：中文 NER 強化、公司專屬字典、檔案格式讀寫外殼。
 
 ```
-原始文件  ──[脫敏]──►  已脫敏文件  ──►  雲端 AI 分析
-                │                              │
-                ▼                              ▼
-          vault/（代號對照表）  ──[還原]──►  AI 輸出還原做真名
+Word / PPT ──┐                ┌─► 底稿_masked.md     ─┐
+Excel      ──┼──[脫敏（本機）]─┼─► 明細_masked.xlsx   ─┼─► 上載俾雲端 AI 分析
+txt/md/csv ──┘                └─► AI使用說明.txt     ─┘          │
+                  │                                              ▼
+                  ▼                                      AI 回覆（有代號）
+          vault/（代號對照表）  ──────────[還原]──────────►  還原做真名
           ★ 絕對唔好上雲
 ```
+
+預設輸出係 **「AI 版本」**：Word／PowerPoint 變 Markdown、Excel 變一個淨係有值嘅
+乾淨工作簿。輸出檔入面**只有工具明確抽出嚟並脫敏咗嘅文字**——圖片、圖表數據、
+內嵌物件、隱藏內容、修訂已刪文字、檔案 metadata 一律唔帶過去
+（詳見 [第 9 節](#9-ai-版本會輸出乜唔會輸出乜)）。
 
 ---
 
@@ -26,9 +33,10 @@
 6. [人手覆核閉環](#6-人手覆核閉環)
 7. [還原](#7-還原)
 8. [保安須知](#8-保安須知)
-9. [各格式覆蓋範圍](#9-各格式覆蓋範圍)
+9. [AI 版本會輸出乜、唔會輸出乜](#9-ai-版本會輸出乜唔會輸出乜)
 10. [已知陷阱同設計取捨](#10-已知陷阱同設計取捨)
 11. [疑難排解](#11-疑難排解)
+- [附錄：原格式模式（`--keep-format`）](#附錄原格式模式--keep-format)
 
 ---
 
@@ -52,6 +60,12 @@
 - 信心分數門檻預設 **0.35**（唔係業界慣用嘅 0.6）
 - 低分實體**照遮**，但入待覆核清單（而唔係留返原文等你覆核）
 - 脫敏完成後**重新讀返個輸出檔**獨立掃一次，揪到殘留就刪檔唔出
+- AI 版本用**白名單**：輸出檔由零砌起，只放抽出嚟並脫敏咗嘅文字；
+  抽唔到、處理唔到嘅嘢（圖片、圖表數據等）就唔輸出，並喺紀錄列明
+- **輸出檔名同資料夾名都會脫敏**（「陳大文訪談.docx」→「EMPLOYEE_001訪談_masked.md」）
+
+**脫敏移除嘅係身份資料。** 金額、條款內容、日期等商業內容仍然喺輸出入面
+（AI 要靠呢啲先做到分析），上載之前要確認符合公司嘅資料政策。
 
 ---
 
@@ -168,20 +182,41 @@ python -m dm mask --input 底稿.docx --project 2026Q1審計
 python -m dm mask --input ./審計資料/ --project 2026Q1審計
 ```
 
-輸出：
+輸出（例如輸入係 `陳大文訪談.docx` 同 `供應商明細.xlsx`）：
 
 ```
 output/
-  底稿_masked.docx         # 格式完全不變
-  processing_log.txt       # 執行紀錄
-  review_queue.xlsx        # 待人手覆核清單
-vault/                     # ★ 已加入 .gitignore
+  EMPLOYEE_001訪談_masked.md   # Word → Markdown（AI 版本）
+  供應商明細_masked.xlsx       # Excel → 淨係有值嘅乾淨工作簿
+  AI使用說明.txt               # ★ 貼落 AI 對話開頭（叫 AI 原樣保留代號）
+  processing_log.txt           # 執行紀錄（含「AI 睇唔到嘅內容」清單）
+  review_queue.xlsx            # 待人手覆核清單
+vault/                         # ★ 已加入 .gitignore
   2026Q1審計.db            # 專案 vault
   mapping_table.xlsx       # 代號對照表
   mapping_table.zip        # AES-256 加密副本
 ```
 
+上載俾 AI 嘅時候，將 `AI使用說明.txt` 嘅內容貼喺對話開頭，再上載 `_masked` 檔。
+**唔好上載 `vault/` 入面任何嘢。**
+
 ### 還原
+
+AI 回覆通常係一段文字。最方便係用 GUI「還原」分頁嘅「貼上 AI 回覆」框，
+貼完㩒「還原文字」。
+
+用 command line 就將 AI 回覆存做 `AI回覆.txt`（UTF-8），然後：
+
+```bash
+python -m dm restore --input AI回覆.txt --project 2026Q1審計
+```
+
+會喺同一個資料夾生成 `AI回覆_restored.txt`。Windows PowerShell 同 cmd 都用得。
+
+> macOS／Linux／Git Bash 亦可以用 `restore --text … < AI回覆.txt > 還原後.md`；
+> Windows PowerShell 唔支援 `<`，請用上面 `--input` 嗰個寫法。
+
+AI 輸出係檔案（docx／xlsx／md 等）就用 `--input`：
 
 ```bash
 python -m dm restore --input AI輸出.docx --project 2026Q1審計
@@ -204,15 +239,19 @@ python -m dm review --project 2026Q1審計 --entity-type VENDOR
 | `--confident 0.60` | 高過呢個唔使覆核 |
 | `--low-score-policy mask\|hold\|abort` | 低分實體點處理 |
 | `--mask-amounts` | 連金額都遮（預設**唔遮**，見下文） |
+| `--mask-dates` | 連日期都遮（預設**唔遮**，見下文） |
 | `--vault-password` | mapping table 加密密碼（或設 `DM_VAULT_PASSWORD` 環境變數） |
 | `--no-verify` | 略過後掃驗證（**唔建議**） |
+| `--keep-format` | 輸出原格式 docx／xlsx／pptx（**唔建議上載俾 AI**，見附錄） |
+| `--include-hidden` | 連隱藏文字、隱藏投影片、隱藏工作表都輸出（照樣脫敏） |
+| `--no-comments` | 唔輸出 Word 批註同 Excel 註解 |
 
 ### Exit code
 
 | Code | 意思 |
 |---|---|
 | `0` | 成功 |
-| `1` | 執行錯誤（檔案唔存在、設定錯） |
+| `1` | 執行錯誤（檔案唔存在、設定錯），或者批次入面有檔案處理失敗（例如有密碼保護或已損壞，其他檔案照處理） |
 | `2` | **控制失效** — 後掃驗證揪到殘留（輸出檔已刪除），或者 `abort` 政策觸發 |
 
 批次腳本／CI 應該將 `2` 當成硬失敗。
@@ -224,8 +263,10 @@ pip install -r requirements-gui.txt
 streamlit run gui/app.py --server.address 127.0.0.1 --server.headless true
 ```
 
-介面有三個分頁：**脫敏**（上載 → 處理 → 睇統計同覆核清單 → 下載）、
-**還原**、**Vault**（睇專案已記錄嘅實體）。
+介面有三個分頁：**脫敏**（上載 → 處理 → 睇統計、覆核清單同「AI 睇唔到嘅內容」
+→ 下載 → 複製「俾 AI 嘅使用說明」）、**還原**（貼上 AI 回覆即時還原，或者上載檔案）、
+**Vault**（睇專案已記錄嘅實體）。側欄可以揀「保留原格式」、「包括隱藏內容」、
+「輸出批註」。
 
 **mapping table 刻意冇下載按鈕** —— 佢係再識別嘅鑰匙，唔應該可以喺瀏覽器
 順手㩒一下就落咗去 Downloads 資料夾（然後好可能同已脫敏文件一齊寄出）。
@@ -322,6 +363,20 @@ patterns:
 python -m dm mask --input x.docx --project P --mask-amounts
 ```
 
+### 4.6 日期脫敏預設關閉
+
+`config/settings.yaml` 設 `mask_dates: false`。
+
+**理由**：合同同底稿分析好依賴日期（生效日、付款時序），日期本身好少可以識別到人。
+而且中文 NER 認日期好唔穩定——「30 日」「信用期」都會當成日期，開咗會將條款
+同金額拆到亂晒。真係需要遮先開：
+
+```bash
+python -m dm mask --input x.docx --project P --mask-dates
+```
+
+GUI 側欄亦有「連日期都遮」。
+
 ---
 
 ## 5. 調整信心分數門檻
@@ -389,12 +444,14 @@ score ≥ 0.60          →  靜靜遮
 python -m dm restore --input AI輸出.docx --project 2026Q1審計
 ```
 
-工具會揪出所有 `TYPE_NNN` 格式嘅代號換返做真名。三個特性：
+工具會揪出所有 `TYPE_NNN` 格式嘅代號換返做真名。幾個特性：
 
 - **大小寫不敏感** — 雲端 AI 有時會將 `PERSON_001` 寫成 `Person_001`
+- **認得 Markdown 轉義** — AI 回覆成日將 `PERSON_001` 寫成 `PERSON\_001`，照樣還原
 - **未知代號會報告** — AI 幻覺出嚟嘅代號（vault 冇記錄）會原封不動保留，
   並喺輸出列出嚟俾你睇
-- **支援全部格式** — docx / xlsx / csv / txt / md / pptx
+- **支援貼文字同全部格式** — `restore --text`（或 GUI 貼文字框）、
+  docx / xlsx / csv / txt / md / pptx
 
 ### ⚠ 已知行為：多種寫法會合併
 
@@ -459,32 +516,66 @@ python -m dm mask --input x.docx --project P
 
 ---
 
-## 9. 各格式覆蓋範圍
+## 9. AI 版本會輸出乜、唔會輸出乜
 
-| 格式 | 已涵蓋位置 |
+原則：**打開檔案時正常睇唔到嘅嘢，預設唔輸出；工具處理唔到嘅嘢，唔輸出。**
+每個檔案有乜冇輸出，會列喺 `processing_log.txt` 嘅「冇輸出俾 AI 嘅內容（AI 睇唔到）」
+同 GUI 嘅「AI 睇唔到嘅內容」表——如果分析需要嗰啲內容（例如某張圖），
+要自己另外處理。
+
+### Word（.docx → .md）
+
+| 內容 | AI 版本 |
 |---|---|
-| **.docx** | 正文段落、巢狀表格、**頁眉／頁腳**、註腳／尾註、**批註（內容 + `w:author`／`w:initials` 屬性）**、文字框、超連結顯示文字、**修訂記錄已刪文字（`w:delText`）**、`core.xml` 作者／標題、`app.xml` Company／Manager |
-| **.xlsx** | 儲存格值、**工作表名稱**、儲存格註解、defined names、頁首頁尾、超連結、活頁簿屬性 |
-| **.pptx** | 文字方塊、表格、**講者備註**、**群組圖形（遞迴）**、圖表標題、**SmartArt**（直接改 `ppt/diagrams/*.xml`）、母片／版面配置嘅公司自訂圖形 |
-| **.csv** | 所有欄位（保留原有分隔符同引號風格） |
-| **.txt / .md** | 全文；md 嘅 code block 同 inline code 有特別處理（見下） |
+| 正文段落、標題 | ✅ 照文件次序；標題變 `#` |
+| 自動編號（第一條、1.1、(a)、甲、） | ✅ 按 Word 顯示嘅樣輸出，AI 可以引用條款號 |
+| 表格（包括合併儲存格、巢狀表格） | ✅ Markdown 表格；合併格內容只寫一次 |
+| 文字框 | ✅ `> [文字框]：…` |
+| 頁眉／頁腳 | ✅ 文末「頁眉／頁腳」一節（相同內容只出一次） |
+| 註腳／尾註 | ✅ `[^1]` 加文末定義 |
+| 批註 | ✅ `[批註1]` 加文末列出；**批註人名一定遮**（`--no-comments` 可剔走） |
+| 修訂 | 以「接受全部修訂」嘅樣輸出；已刪除文字 ❌ |
+| 欄位 | ✅ 欄位結果；欄位指令（MERGEFIELD 等）❌ |
+| 超連結 | ✅ 顯示文字；網址 ❌ |
+| 隱藏文字 | ❌（`--include-hidden` 可輸出） |
+| 圖片、圖表、SmartArt、內嵌物件 | ❌ 變做 `[圖片 1 已移除]` 呢類佔位字；圖片 alt text 都唔輸出 |
+| 作者、公司等檔案資料（metadata） | ❌ |
 
-### 格式保留
+### PowerPoint（.pptx → .md）
 
-docx 同 pptx 用 **run 級剪接**：文字喺檔案入面散落喺多個 run（格式邊界會
-喺中文詞中間任意切開，一個三字人名成日拆成三個 run），工具建立字元
-offset 對照表逐個 run 精準替換，每個 run 嘅格式屬性原封不動。
+| 內容 | AI 版本 |
+|---|---|
+| 每張投影片 | ✅ `## 第 N 頁：標題`；頁碼同原檔一致（隱藏頁唔會令頁碼移位） |
+| 文字方塊、群組圖形 | ✅ 按位置由上至下、由左至右 |
+| 表格 | ✅ Markdown 表格 |
+| SmartArt | ✅ 文字變項目清單 |
+| 講者備註 | ✅ `> 講者備註：…`，放喺該頁最尾 |
+| 圖表 | 標題 ✅；數據（類別、系列、數值）❌ |
+| 圖片、內嵌物件、影音 | ❌ 佔位字／計數 |
+| 隱藏投影片 | ❌（`--include-hidden` 可輸出） |
+| PPT 批註 | ❌ 計數 |
+| 母片／版面配置嘅範本文字 | ❌ |
 
-實測：「陳大文」拆散喺粗體／斜體／紅色三個 run，替換後三個 run 嘅格式
-全部保留。
+### Excel（.xlsx／.xlsm → 乾淨 .xlsx）
 
-### xlsx 公式儲存格：只讀不改
+| 內容 | AI 版本 |
+|---|---|
+| 儲存格值 | ✅ 文字脫敏；數字、日期、布林照搬 |
+| 公式 | 只輸出計算結果；冇計算結果（檔案唔係由 Excel 儲存）→ 留空並列入紀錄 |
+| 工作表名稱 | ✅ 脫敏 |
+| 合併範圍、欄寬、數字格式 | ✅（日期仍然係日期）；數字格式入面藏咗字（例如 `0 \陳\大\文`）就改用一般格式，處理紀錄會計數 |
+| 以數字儲存嘅電話／身份證／帳號／工號 | ✅ 數字上面最近嘅表頭（頭 30 行內）有「電話、Tel、手機、聯絡方式、微信、WhatsApp、身份證、帳號、Account、工號」等字眼嘅欄會偵測同遮；**金額欄唔郁** |
+| 儲存格註解 | ✅ 脫敏，作者留空（`--no-comments` 可剔走） |
+| 隱藏行／列 | ✅ 照輸出，保持位置方便對返原檔，紀錄列明 |
+| 隱藏工作表 | ❌（`--include-hidden` 可輸出） |
+| 超連結、頁首頁尾、defined names、資料驗證清單（下拉選單）、條件格式、樞紐分析表、圖表、圖片、文字方塊／圖形（處理紀錄會數有字嘅方塊有幾多個） | ❌ |
+| 巨集（.xlsm） | ❌ 一律輸出 .xlsx |
 
-改動公式會直接爆咗條公式（`=VLOOKUP(A1,供應商!B:C,2,0)` 入面嘅工作表名
-一改，公式即刻 `#REF!`）。所以公式 cell **唔會被替換**，但會喺 log 列出
-警告等你自己決定點處理。
+### csv／txt／md
 
-### Markdown code block
+全文脫敏，輸出同一格式。
+
+#### Markdown code block
 
 Code block 同 inline code 內嘅內容有保護，但界線係咁劃：
 
@@ -689,6 +780,38 @@ python -m dm selfcheck    # 應該見到「OpenCC : ✓ 已安裝」
 
 ---
 
+## 附錄：原格式模式（`--keep-format`）
+
+> ⚠ 原格式模式唔會處理圖片、內嵌物件、圖表數據、樞紐分析快取、批註人名清單（people.xml）、以數字儲存嘅電話號碼。唔建議將呢個輸出上載俾 AI；請改用預設嘅 AI 版本。
+
+原格式模式喺原本嘅 docx／xlsx／pptx 入面就地替換文字，格式完全不變，
+適合要將文件交返俾人（而唔係俾 AI）睇嘅情況。
+
+| 格式 | 已涵蓋位置 |
+|---|---|
+| **.docx** | 正文段落、巢狀表格、**頁眉／頁腳**、註腳／尾註、**批註（內容 + `w:author`／`w:initials` 屬性）**、文字框、超連結顯示文字、**修訂記錄已刪文字（`w:delText`）**、`core.xml` 作者／標題、`app.xml` Company／Manager |
+| **.xlsx** | 儲存格值、**工作表名稱**、儲存格註解、defined names、頁首頁尾、超連結、活頁簿屬性 |
+| **.pptx** | 文字方塊、表格、**講者備註**、**群組圖形（遞迴）**、圖表標題、**SmartArt**（直接改 `ppt/diagrams/*.xml`）、母片／版面配置嘅公司自訂圖形 |
+| **.csv** | 所有欄位（保留原有分隔符同引號風格） |
+| **.txt / .md** | 全文；md 嘅 code block 同 inline code 有特別處理（見第 9 節） |
+
+### 格式保留
+
+docx 同 pptx 用 **run 級剪接**：文字喺檔案入面散落喺多個 run（格式邊界會
+喺中文詞中間任意切開，一個三字人名成日拆成三個 run），工具建立字元
+offset 對照表逐個 run 精準替換，每個 run 嘅格式屬性原封不動。
+
+實測：「陳大文」拆散喺粗體／斜體／紅色三個 run，替換後三個 run 嘅格式
+全部保留。
+
+### xlsx 公式儲存格：只讀不改
+
+改動公式會直接爆咗條公式（`=VLOOKUP(A1,供應商!B:C,2,0)` 入面嘅工作表名
+一改，公式即刻 `#REF!`）。所以公式 cell **唔會被替換**，但會喺 log 列出
+警告等你自己決定點處理。
+
+---
+
 ## 專案結構
 
 ```
@@ -708,9 +831,20 @@ dm/
   vault/
     store.py            SQLite vault
     export.py           mapping table 匯出 + AES-256 加密
+  naming.py             輸出檔名／資料夾名脫敏
+  ai_brief.py           俾 AI 嘅使用說明（AI使用說明.txt）
+  export/               AI 版本（白名單輸出）
+    model.py            文件模型（Block／Field）+「冇輸出」標籤
+    markdown.py         Markdown 渲染
+    numbering.py        Word 自動編號還原
+    docx_extract.py     docx → Markdown
+    pptx_extract.py     pptx → Markdown
+    xlsx_export.py      xlsx → 乾淨 xlsx
+    handlers.py         接駁 pipeline
   io/
     base.py             TextSegment 抽象（整個設計嘅樞紐）
     docx_io.py / xlsx_io.py / pptx_io.py / csv_io.py / text_io.py
+                        原格式模式（--keep-format）同 csv／txt／md
 config/
   settings.yaml             門檻、政策、allow list
   custom_recognizers.yaml   ★ 你日常維護嘅公司字典

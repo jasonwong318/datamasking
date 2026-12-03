@@ -35,6 +35,7 @@ def write_processing_log(
     *,
     vault=None,
     append: bool = True,
+    mode: str = "ai",
 ) -> Path:
     """寫一份人睇得明嘅執行紀錄。"""
     path = Path(log_path)
@@ -47,12 +48,15 @@ def write_processing_log(
         f"脫敏執行紀錄  |  {now}",
         LINE,
         f"專案             : {project}",
+        "輸出模式         : "
+        + ("AI 版本" if mode == "ai" else "原格式（--keep-format，唔建議上載俾 AI）"),
         f"NER profile      : {settings.profile}（{settings.model_name}）",
         f"門檻             : mask_floor={settings.policy.mask_floor} "
         f"confident={settings.policy.confident} "
         f"policy={settings.policy.low_score_policy}",
         f"繁簡正規化       : {'開啟' if settings.policy.traditional_to_simplified else '關閉'}",
         f"金額脫敏         : {'開啟' if settings.policy.mask_amounts else '關閉（預設）'}",
+        f"日期脫敏         : {'開啟' if settings.policy.mask_dates else '關閉（預設）'}",
         f"後掃驗證         : {'開啟' if settings.policy.post_mask_verify else '關閉'}",
         "",
     ]
@@ -85,6 +89,12 @@ def write_processing_log(
             out.append("")
             out.append("Metadata 清洗:")
             out.extend(f"    - {a}" for a in result.metadata_actions)
+
+        if result.dropped:
+            out.append("")
+            out.append("冇輸出俾 AI 嘅內容（AI 睇唔到）:")
+            for label, count in result.dropped.most_common():
+                out.append(f"    {label}  {count}")
 
         if result.warnings:
             out.append("")

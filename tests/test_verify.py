@@ -14,6 +14,18 @@ class TestOfflineHardening:
         違反「本地執行、唔連任何外部 API」嘅要求。"""
         assert assert_offline_ready() == []
 
+    def test_missing_spacy_model_is_not_downloaded(self, monkeypatch):
+        """Presidio 搵唔到模型會自動 pip install（成 GB、要上網）——要擋住。"""
+        import spacy.cli
+
+        from dm.engine.nlp import create_nlp_engine
+
+        calls = []
+        monkeypatch.setattr(spacy.cli, "download", lambda *a, **k: calls.append(a))
+        with pytest.raises(RuntimeError, match="bootstrap"):
+            create_nlp_engine("zz_not_installed_model")
+        assert calls == []
+
     def test_tldextract_uses_bundled_snapshot(self):
         import tldextract
 
@@ -117,3 +129,99 @@ class TestResidualWarnings:
             follow_up, masker.settings, masker.recognizer_config, vault
         )
         assert any("簡稱" in w for w in report.residual_warnings)
+
+
+# ---------------------------------------------------------------------------
+# AI 版本驗證：短數字同 XML 標記唔可以令成個檔出唔到（review C1）
+# ---------------------------------------------------------------------------
+def _ai_out(ai_masker, tmp_path, text="訪談陳大文。"):
+    src = tmp_path / "seed.txt"
+    src.write_text(text, encoding="utf-8")
+    return ai_masker.mask_file(src)
+
+
+def test_short_number_vault_term_is_warning_not_leak(ai_masker, vault, tmp_path):
+    from dm.export.handlers import MarkdownExportHandler
+
+    vault.code_for("DATE_TIME", "31")  # NER 誤判數字做日期，記咗入 vault
+    md = tmp_path / "x.md"
+    md.write_text("甲方負責第31項交付。", encoding="utf-8")
+    report = verify_output(
+        md, ai_masker.settings, ai_masker.recognizer_config, vault,
+        readback=MarkdownExportHandler.readback,
+    )
+    assert not report.leaks
+    assert any("31" in w for w in report.residual_warnings)
+
+
+def test_long_number_vault_term_still_hard_leak(ai_masker, vault, tmp_path):
+    from dm.export.handlers import MarkdownExportHandler
+
+    vault.code_for("PHONE_LOCAL", "91234567")
+    md = tmp_path / "x.md"
+    md.write_text("聯絡 91234567。", encoding="utf-8")
+    report = verify_output(
+        md, ai_masker.settings, ai_masker.recognizer_config, vault,
+        readback=MarkdownExportHandler.readback,
+    )
+    assert [leak.term for leak in report.leaks] == ["91234567"]
+
+
+def _zip(tmp_path, parts):
+    import zipfile as zf_mod
+
+    z = tmp_path / "out.zip"
+    with zf_mod.ZipFile(z, "w") as zf:
+        for name, data in parts.items():
+            zf.writestr(name, data)
+    return z
+
+
+def test_zip_scan_ignores_markup_attributes(ai_masker, vault, tmp_path):
+    import re as re_mod
+
+    vault.code_for("DATE_TIME", "31")
+    vault.code_for("SITE_CODE", "V1")
+    z = _zip(tmp_path, {
+        "a.xml": '<sheetData><row r="31"><c r="V1"><v>5</v></c></row></sheetData>',
+        "b.xml": '<styleSheet><font><sz val="11"/></font></styleSheet>',
+    })
+    report = verify_output(
+        z, ai_masker.settings, ai_masker.recognizer_config, vault,
+        readback=lambda p: [], allowed_parts=[re_mod.compile(r"[ab]\.xml")],
+    )
+    assert not report.leaks, report.leaks
+
+
+def test_zip_scan_reads_text_behind_character_references(ai_masker, vault, tmp_path):
+    import re as re_mod
+
+    _ai_out(ai_masker, tmp_path)  # vault 記低陳大文
+    z = _zip(tmp_path, {
+        "a.xml": "<si><t>&#38515;&#22823;&#25991;</t></si>",
+        "b.xml": '<numFmts><numFmt numFmtId="164" formatCode="0 \\&#38515;\\&#22823;\\&#25991;"/></numFmts>',
+    })
+    report = verify_output(
+        z, ai_masker.settings, ai_masker.recognizer_config, vault,
+        readback=lambda p: [], allowed_parts=[re_mod.compile(r"[ab]\.xml")],
+    )
+    assert {(leak.term, leak.locator) for leak in report.leaks} >= {
+        ("陳大文", "zip:a.xml"),
+    }
+    assert any(leak.locator == "zip:b.xml" for leak in report.leaks)
+
+
+def test_clean_xlsx_survives_short_numbers_in_vault(ai_masker, vault, tmp_path):
+    import openpyxl
+
+    for n in ("11", "30", "31"):
+        vault.code_for("DATE_TIME", n)
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["項目", "信用期（日）"])
+    for i in range(1, 40):
+        ws.append([f"第{i}項", 30])
+    src = tmp_path / "credit.xlsx"
+    wb.save(src)
+    r = ai_masker.mask_file(src)
+    assert r.ok, r.leaks

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Callable, Optional, Protocol
 
 
 @dataclass
@@ -37,6 +37,10 @@ class TextSegment:
 
     protected_ranges: list[tuple[int, int]] = field(default_factory=list)
     """唔可以替換嘅區間（例如 Markdown code block）。落喺呢啲範圍嘅偵測會被丟棄。"""
+
+    force_entity: Optional[str] = None
+    """非 None 時，呢段文字**一定**要遮（例如批註作者名）：偵測唔到就成段當呢個
+    entity type 遮蔽。見 :func:`dm.engine.analyzer.force_whole_span`。"""
 
     def is_protected(self, start: int, end: int) -> bool:
         return any(start < pe and ps < end for ps, pe in self.protected_ranges)
@@ -73,10 +77,22 @@ class DocumentHandler(Protocol):
 # Handler 註冊表
 # ---------------------------------------------------------------------------
 
-def get_handler(path: str | Path) -> DocumentHandler:
-    """按副檔名揀 handler。"""
+def get_handler(path: str | Path, mode: str = "keep", options=None) -> DocumentHandler:
+    """按副檔名揀 handler。
+
+    ``mode="ai"``：docx / pptx / xlsx 用 AI 版本 handler（輸出全新乾淨檔案），
+    其他格式沿用原有 handler。``mode="keep"``：原格式就地替換（凍結）。
+    """
     p = Path(path)
     suffix = p.suffix.lower()
+
+    if mode == "ai":
+        from dm.export.handlers import get_export_handler
+        from dm.export.model import ExportOptions
+
+        handler = get_export_handler(p, options or ExportOptions())
+        if handler is not None:
+            return handler
 
     if suffix in {".txt", ".md", ".markdown"}:
         from dm.io.text_io import TextHandler

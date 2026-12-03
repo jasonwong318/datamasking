@@ -2,13 +2,14 @@
 
     python -m dm mask    --input 底稿.docx --project 2026Q1審計
     python -m dm restore --input AI輸出.docx --project 2026Q1審計
+    python -m dm restore --text --project 2026Q1審計 < AI回覆.txt
     python -m dm review  --project 2026Q1審計
     python -m dm selfcheck
 
 Exit code
 ---------
     0  成功
-    1  執行錯誤（檔案唔存在、設定錯等）
+    1  執行錯誤（檔案唔存在、設定錯、有檔案處理失敗等）
     2  **控制失效**——後掃驗證揪到殘留，或者 low_score_policy=abort 觸發。
        輸出檔已經刪除／未產生。CI 或者批次腳本應該當呢個係硬失敗。
 """
@@ -18,9 +19,11 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import Optional
 
 from dm import __version__
 from dm.config import PROFILE_MODELS, RecognizerConfig, Settings
+from dm.errors import failure_reason
 from dm.io.base import SUPPORTED_SUFFIXES
 from dm.offline import assert_offline_ready, harden
 
@@ -68,13 +71,28 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--mask-floor", type=float, help="低過呢個分數當噪音（預設 0.35）")
     m.add_argument("--confident", type=float, help="高過呢個分數唔使覆核（預設 0.60）")
     m.add_argument("--mask-amounts", action="store_true", help="連金額都遮（預設唔遮）")
+    m.add_argument("--mask-dates", action="store_true", help="連日期都遮（預設唔遮）")
     m.add_argument("--no-verify", action="store_true", help="略過後掃驗證（唔建議）")
     m.add_argument("--vault-password", help="mapping table AES-256 加密密碼")
+    m.add_argument(
+        "--keep-format", action="store_true",
+        help="輸出原格式（docx/xlsx/pptx）。唔建議上載俾 AI——圖片、圖表數據等唔會處理",
+    )
+    m.add_argument(
+        "--include-hidden", action="store_true",
+        help="連隱藏文字／投影片／工作表都輸出（預設唔輸出）",
+    )
+    m.add_argument("--no-comments", action="store_true", help="唔輸出批註")
 
     # ---- restore ----
     r = sub.add_parser("restore", help="還原（輸入已脫敏文件或 AI 輸出）")
     add_common(r)
-    r.add_argument("--input", "-i", required=True, nargs="+", help="輸入檔案或目錄")
+    src = r.add_mutually_exclusive_group(required=True)
+    src.add_argument("--input", "-i", nargs="+", help="輸入檔案或目錄")
+    src.add_argument(
+        "--text", action="store_true",
+        help="由標準輸入讀一段文字（例如 AI 回覆），還原後印出嚟",
+    )
 
     # ---- review ----
     v = sub.add_parser("review", help="列出 vault 內容同統計")
@@ -89,37 +107,48 @@ def build_parser() -> argparse.ArgumentParser:
 # ---------------------------------------------------------------------------
 # 工具自己產生嘅報告，唔應該當成待處理文件
 # （尤其係 review_queue——還原佢等於將待覆核清單反遮蔽返做真名）
-_TOOL_ARTEFACTS = ("processing_log", "review_queue", "mapping_table", "ground_truth")
+_TOOL_ARTEFACTS = (
+    "processing_log", "review_queue", "mapping_table", "ground_truth", "AI使用說明",
+)
 
 
 def _is_tool_artefact(path: Path) -> bool:
-    return any(path.stem.startswith(prefix) for prefix in _TOOL_ARTEFACTS)
+    # ``~$`` 開頭係 Office 開住檔時留低嘅鎖定檔，唔係真文件
+    return path.name.startswith("~$") or any(
+        path.stem.startswith(prefix) for prefix in _TOOL_ARTEFACTS
+    )
 
 
-def _collect_inputs(paths: list[str], *, for_mask: bool) -> list[Path]:
+def _collect_inputs(
+    paths: list[str], *, for_mask: bool
+) -> list[tuple[Path, Optional[Path]]]:
     """展開檔案／目錄清單。
 
     mask 同 restore 對已脫敏檔嘅取態啱啱相反：
 
     * ``mask``    —— 要**跳過** ``_masked`` 檔，否則會將代號當成新實體再遮一次
     * ``restore`` —— ``_masked`` 檔正正就係要處理嘅對象
+
+    回傳 ``(檔案, 相對子目錄)``：目錄輸入時保留子目錄結構（子目錄名之後會脫敏），
+    直接喺目錄頂層或者單一檔案輸入時係 ``None``。
     """
-    files: list[Path] = []
+    files: list[tuple[Path, Optional[Path]]] = []
     for raw in paths:
         p = Path(raw)
         if p.is_dir():
-            files.extend(
-                sorted(
-                    f for f in p.rglob("*")
-                    if f.is_file()
-                    and f.suffix.lower() in SUPPORTED_SUFFIXES
-                    and "_restored" not in f.stem
-                    and not (for_mask and "_masked" in f.stem)
-                    and not _is_tool_artefact(f)
-                )
+            found = sorted(
+                f for f in p.rglob("*")
+                if f.is_file()
+                and f.suffix.lower() in SUPPORTED_SUFFIXES
+                and "_restored" not in f.stem
+                and not (for_mask and "_masked" in f.stem)
+                and not _is_tool_artefact(f)
             )
+            for f in found:
+                rel = f.parent.relative_to(p)
+                files.append((f, None if rel == Path(".") else rel))
         elif p.is_file():
-            files.append(p)
+            files.append((p, None))
         else:
             raise FileNotFoundError(f"搵唔到：{p}")
     if not files:
@@ -141,6 +170,8 @@ def _load(args: argparse.Namespace) -> tuple[Settings, RecognizerConfig]:
             setattr(settings.policy, attr, value)
     if getattr(args, "mask_amounts", False):
         settings.policy.mask_amounts = True
+    if getattr(args, "mask_dates", False):
+        settings.policy.mask_dates = True
     if getattr(args, "no_verify", False):
         settings.policy.post_mask_verify = False
     if getattr(args, "output_dir", None):
@@ -157,7 +188,9 @@ def _vault_path(settings: Settings, project: str) -> Path:
 
 # ---------------------------------------------------------------------------
 def cmd_mask(args: argparse.Namespace) -> int:
-    from dm.pipeline import Masker
+    from dm.ai_brief import write_ai_brief
+    from dm.export.model import ExportOptions
+    from dm.pipeline import KEEP_FORMAT_WARNING, Masker
     from dm.reporting import write_processing_log, write_review_queue
     from dm.vault import Vault
     from dm.vault.export import export_mapping_table, resolve_password
@@ -171,13 +204,28 @@ def cmd_mask(args: argparse.Namespace) -> int:
         + ("（transformer 模型首次載入需時數秒）"
            if settings.profile == "accurate" else ""))
 
+    mode = "keep" if args.keep_format else "ai"
+    if mode == "keep":
+        say(f"⚠ {KEEP_FORMAT_WARNING}")
     vault = Vault(_vault_path(settings, args.project), args.project)
-    masker = Masker(settings, recognizers, vault)
+    masker = Masker(
+        settings, recognizers, vault, mode=mode,
+        export_options=ExportOptions(
+            include_hidden=args.include_hidden,
+            include_comments=not args.no_comments,
+        ),
+    )
 
     results = []
     failed = False
-    for path in files:
-        result = masker.mask_file(path)
+    errored = False
+    for path, rel_dir in files:
+        try:
+            result = masker.mask_file(path, rel_dir=rel_dir)
+        except Exception as exc:  # noqa: BLE001 - 一個檔出錯唔好拖死成批
+            say(f"  ❌ {path.name} — 處理失敗：{failure_reason(exc)}")
+            errored = True
+            continue
         results.append((result, result.verify))
         if result.aborted:
             say(f"  ❌ {path.name} — 已中止：{result.abort_reason}")
@@ -203,8 +251,9 @@ def cmd_mask(args: argparse.Namespace) -> int:
     export = export_mapping_table(vault, settings.vault_dir, password=password)
     log_path = write_processing_log(
         settings.output_dir / "processing_log.txt",
-        results, settings, args.project, vault=vault,
+        results, settings, args.project, vault=vault, mode=mode,
     )
+    brief_path = write_ai_brief(settings.output_dir, vault.stats().keys())
     review_path = write_review_queue(
         settings.output_dir / "review_queue.xlsx", results
     )
@@ -213,6 +262,7 @@ def cmd_mask(args: argparse.Namespace) -> int:
     say(f"mapping table : {export.xlsx_path}")
     say(f"                {export.encryption_note}")
     say(f"執行紀錄      : {log_path}")
+    say(f"AI 使用說明  : {brief_path}（貼落 AI 對話開頭）")
     if review_path:
         say(f"待覆核清單    : {review_path}")
     say("")
@@ -220,7 +270,45 @@ def cmd_mask(args: argparse.Namespace) -> int:
     say("   唔好同已脫敏文件一齊寄出，唔好上傳去任何雲端服務。")
 
     vault.close()
-    return EXIT_CONTROL_FAILURE if failed else EXIT_OK
+    if failed:
+        return EXIT_CONTROL_FAILURE
+    return EXIT_ERROR if errored else EXIT_OK
+
+
+def _read_stdin_text() -> str:
+    """讀 stdin，優先當 UTF-8。
+
+    Windows 管道 stdin 預設用系統編碼（cp950／cp936），但 AI 回覆存落嚟嘅檔
+    通常係 UTF-8（可能帶 BOM），照預設讀會變亂碼。所以讀原始 bytes 自己解：
+    UTF-8 解唔到先退返系統編碼。
+    """
+    import locale
+
+    buffer = getattr(sys.stdin, "buffer", None)
+    if buffer is None:  # 已經係文字流（例如測試用 StringIO）
+        return sys.stdin.read()
+    data = buffer.read()
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode(locale.getpreferredencoding(False), errors="replace")
+
+
+def _restore_stdin(restorer) -> int:
+    """``restore --text``：stdin 入、stdout 出；未知代號警告去 stderr。"""
+    text = _read_stdin_text()
+    restored_text, _restored, unknown = restorer.restore_text(text)
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError, OSError):
+        pass
+    sys.stdout.write(restored_text)
+    sys.stdout.flush()
+    if unknown:
+        print("⚠ 未知代號（vault 冇記錄，可能係 AI 幻覺）：", file=sys.stderr)
+        for code, count in unknown.most_common(10):
+            print(f"   {code} × {count}", file=sys.stderr)
+    return EXIT_OK
 
 
 def cmd_restore(args: argparse.Namespace) -> int:
@@ -228,18 +316,23 @@ def cmd_restore(args: argparse.Namespace) -> int:
     from dm.vault import Vault
 
     settings, _ = _load(args)
-    files = _collect_inputs(args.input, for_mask=False)
-    say = _printer(args.quiet)
+    say = _printer(args.quiet or args.text)
+    files = [] if args.text else _collect_inputs(args.input, for_mask=False)
 
     db = _vault_path(settings, args.project)
     if not db.exists():
-        say(f"❌ 搵唔到專案 {args.project!r} 嘅 vault：{db}")
-        say("   還原需要脫敏時產生嘅 mapping vault。")
+        print(f"❌ 搵唔到專案 {args.project!r} 嘅 vault：{db}", file=sys.stderr)
+        print("   還原需要脫敏時產生嘅 mapping vault。", file=sys.stderr)
         return EXIT_ERROR
 
     vault = Vault(db, args.project)
     restorer = Restorer(vault)
-    for path in files:
+    if args.text:
+        try:
+            return _restore_stdin(restorer)
+        finally:
+            vault.close()
+    for path, _rel_dir in files:
         result = restorer.restore_file(path)
         say(f"  ✓ {path.name} → {result.output.name}  還原 {result.total} 項")
         if result.unknown_codes:

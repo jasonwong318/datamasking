@@ -140,3 +140,42 @@ class TestAbortPolicy:
         assert result.output is None
         assert result.review_items
         assert not result.ok
+
+
+# ---------------------------------------------------------------------------
+# 貼文字還原（AI 回覆）
+# ---------------------------------------------------------------------------
+def test_escaped_underscore_restored(vault):
+    code = vault.code_for("PERSON", "陳大文")
+    text, restored, unknown = Restorer(vault).restore_text(
+        f"由 {code.replace('_', chr(92) + '_')} 負責"
+    )
+    assert text == "由 陳大文 負責"
+    assert restored["PERSON"] == 1 and not unknown
+
+
+@pytest.mark.parametrize("tmpl", ["**{c}**", "{c}的意見", "第一行\r\n{c}\r\n", "`{c}`"])
+def test_restore_text_variants(vault, tmpl):  # Review Focus 5
+    code = vault.code_for("PERSON", "陳大文")
+    out = Restorer(vault).restore_text(tmpl.format(c=code))[0]
+    assert out == tmpl.format(c="陳大文")
+
+
+def test_restore_text_reports_unknown(vault):
+    vault.code_for("PERSON", "陳大文")
+    text, _restored, unknown = Restorer(vault).restore_text("PERSON_999")
+    assert unknown["PERSON_999"] == 1 and text == "PERSON_999"
+
+
+def test_code_pattern_accepts_escaped_underscore():
+    m = build_code_pattern(["PERSON"]).search(r"見 PERSON\_001。")
+    assert m and m.group(1) == "PERSON" and m.group(2) == "001"
+
+
+@pytest.mark.parametrize("escaped", [r"DATE\_TIME\_001", r"DATE_TIME\_001", r"DATE\_TIME_001"])
+def test_escaped_multi_underscore_type_restored(vault, escaped):  # review I1
+    code = vault.code_for("DATE_TIME", "二〇二四年三月一日")
+    assert code == "DATE_TIME_001"
+    text, restored, unknown = Restorer(vault).restore_text(f"簽署日：{escaped}。")
+    assert text == "簽署日：二〇二四年三月一日。"
+    assert restored["DATE_TIME"] == 1 and not unknown

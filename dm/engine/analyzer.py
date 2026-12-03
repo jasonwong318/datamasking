@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Iterable
 
@@ -12,6 +13,8 @@ from dm.engine.recognizers import (
     NER_TIER,
     CustomRecognizerBundle,
     build_custom_recognizers,
+    build_term_regex,
+    term_variants,
 )
 from dm.engine.zh_normalize import normalize_key, to_simplified
 from dm.offline import harden
@@ -116,6 +119,10 @@ class MaskingAnalyzer:
 
         # 要偵測嘅 entity type = 內建 + 自訂（+ 金額，如果開咗）
         entities = list(settings.entities)
+        if self.policy.mask_dates:
+            entities += settings.date_entities
+        else:
+            entities = [e for e in entities if e not in settings.date_entities]
         if self.policy.mask_amounts:
             entities += settings.amount_entities
         entities += self.custom.entity_types
@@ -308,3 +315,120 @@ def resolve_overlaps(candidates: Iterable[Detection]) -> list[Detection]:
             continue
         accepted.append(cand)
     return sorted(accepted, key=lambda d: d.start)
+
+
+def force_whole_span(
+    text: str, detections: list[Detection], entity_type: str
+) -> list[Detection]:
+    """令一段「一定要遮」嘅文字（例如批註作者名）必然被遮。
+
+    * 去頭尾空白後嘅範圍如果有一個偵測啱啱好覆蓋晒（例如字典認得「陳大文」
+      係 EMPLOYEE），就用返佢——咁 AI 先知批註人同正文嗰個人係同一個
+    * 否則成段當 ``entity_type`` 遮：作者名按定義就係人名，單獨一個名
+      NER 好易漏，唔可以靠偵測
+    """
+    stripped = text.strip()
+    if not stripped:
+        return []
+    start = text.index(stripped)
+    end = start + len(stripped)
+    for d in detections:
+        if d.start == start and d.end == end:
+            d.decision = "mask"
+            return [d]
+    return [
+        Detection(
+            start=start,
+            end=end,
+            entity_type=entity_type,
+            score=1.0,
+            text=stripped,
+            recognizer="forced",
+            tier=CUSTOM_TIER,
+            decision="mask",
+        )
+    ]
+
+
+def forced_surfaces(
+    planned: Iterable[tuple[object, list[Detection]]]
+) -> dict[str, str]:
+    """收集「一定要遮」嘅段落（``force_entity``）實際遮咗嘅寫法 → 類型。"""
+    out: dict[str, str] = {}
+    for seg, detections in planned:
+        if getattr(seg, "force_entity", None):
+            for d in detections:
+                if len(d.text.strip()) >= 2:
+                    out.setdefault(d.text, d.entity_type)
+    return out
+
+
+class TermSweeper:
+    """「呢個檔案已經決定要遮」嘅寫法 → 搵返其他出現位置一齊遮。
+
+    NER 係睇上下文嘅：同一個「信用期」可以喺 135 段認到、喺第 136 段漏咗；
+    批註人名「Keith Lam」喺正文 NER 根本唔識。後掃驗證會將 vault 入面任何
+    寫法嘅殘留當硬失敗，所以遮蔽嗰邊要先做一致性掃描：同一個寫法一律遮。
+
+    所有詞砌成一條 regex（長詞優先），幾千個詞都只係掃一次。
+    """
+
+    def __init__(self, terms: dict[str, str]) -> None:
+        self.types: dict[str, str] = {}
+        for surface, entity_type in terms.items():
+            for variant in term_variants(surface):
+                self.types.setdefault(variant, entity_type)
+        ordered = sorted(self.types, key=len, reverse=True)
+        self.pattern = (
+            re.compile("|".join(f"(?:{build_term_regex(v)})" for v in ordered))
+            if ordered
+            else None
+        )
+
+    def __bool__(self) -> bool:
+        return self.pattern is not None
+
+    def matches(
+        self, text: str, existing: list[Detection], is_protected=None
+    ) -> list[Detection]:
+        """回傳新增嘅偵測。已有偵測覆蓋嘅位置唔重複加；同一範圍嘅 hold 就升級做 mask。"""
+        if self.pattern is None:
+            return []
+        found: list[Detection] = []
+        pos = 0
+        while True:
+            m = self.pattern.search(text, pos)
+            if m is None:
+                break
+            start, end = m.start(), m.end()
+            same = [d for d in existing if (d.start, d.end) == (start, end)]
+            if same:  # 同一範圍已有偵測（可能係 hold／skip）→ 升級做 mask
+                for d in same:
+                    if d.decision != "mask":
+                        d.decision = "mask"
+                        d.entity_type = self.types[m.group(0)]
+                pos = end
+                continue
+            # skip 嘅偵測唔會遮，唔可以擋住掃描
+            clash = any(
+                start < d.end and d.start < end
+                for d in existing
+                if d.decision != "skip"
+            )
+            if clash or (is_protected is not None and is_protected(start, end)):
+                pos = start + 1  # 撞咗就喺入面再搵短啲嘅詞
+                continue
+            pos = end
+            found.append(
+                Detection(
+                    start=start,
+                    end=end,
+                    entity_type=self.types[m.group(0)],
+                    score=1.0,
+                    text=m.group(0),
+                    recognizer="consistency",
+                    tier=CUSTOM_TIER,
+                    decision="mask",
+                )
+            )
+        return found
