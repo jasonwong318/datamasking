@@ -19,6 +19,7 @@ from openpyxl.comments import Comment
 
 from dm.export.model import (
     DROP_CHART,
+    DROP_COMMENTS,
     DROP_DATA_VALIDATION,
     DROP_DEFINED_NAME,
     DROP_FORMULA_NO_CACHE,
@@ -216,7 +217,10 @@ class CleanXlsxHandler:
                 if value is not None and fmt and fmt != "General" and '"' not in fmt:
                     plan.formats[key] = fmt
                 if fcell.comment is not None and (fcell.comment.text or "").strip():
-                    plan.comments[key] = self._comment(fcell.comment, ref)
+                    if self.options.include_comments:
+                        plan.comments[key] = self._comment(fcell.comment, ref)
+                    else:
+                        self.dropped[DROP_COMMENTS] += 1
 
         plan.merged = [str(r) for r in fws.merged_cells.ranges]
         for letter, dim in fws.column_dimensions.items():

@@ -142,3 +142,13 @@ def test_verify_catches_leak_in_clean_xlsx(ai_masker, vault, tmp_path):
         readback=CleanXlsxHandler.readback, allowed_parts=CleanXlsxHandler.allowed_parts,
     )
     assert any(leak.term == "陳大文" for leak in report.leaks)
+
+
+def test_no_comments_drops_cell_comments(tmp_path):  # spec 6.4
+    from dm.export.model import DROP_COMMENTS, ExportOptions
+
+    h = CleanXlsxHandler(build(tmp_path / "w.xlsx"), ExportOptions(include_comments=False))
+    assert h.dropped[DROP_COMMENTS] == 1
+    assert not any("#comment" in s.locator for s in h.segments())
+    h.save(tmp_path / "o.xlsx")
+    assert openpyxl.load_workbook(tmp_path / "o.xlsx").worksheets[0]["A4"].comment is None
