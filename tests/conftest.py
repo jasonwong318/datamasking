@@ -49,5 +49,16 @@ def masker(settings, recognizers, vault, tmp_path):
 
     local = Settings.load()
     local.output_dir = tmp_path / "out"
-    m = Masker(local, recognizers, vault)
+    # 現有測試描述嘅係原格式模式
+    m = Masker(local, recognizers, vault, mode="keep")
     return m
+
+
+@pytest.fixture
+def ai_masker(settings, recognizers, vault, tmp_path):
+    """AI 版本（預設模式）嘅 Masker。"""
+    from dm.pipeline import Masker
+
+    local = Settings.load()
+    local.output_dir = tmp_path / "out"
+    return Masker(local, recognizers, vault, mode="ai")

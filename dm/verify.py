@@ -23,13 +23,15 @@
 from __future__ import annotations
 
 import re
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable, Optional, Sequence
 
 from dm.config import RecognizerConfig, Settings
 from dm.engine.recognizers import build_term_regex, term_variants
 from dm.engine.zh_normalize import normalize_key
-from dm.io.base import get_handler
+from dm.io.base import TextSegment, get_handler
 from dm.vault import Vault
 
 
@@ -93,8 +95,19 @@ def verify_output(
     settings: Settings,
     recognizer_config: RecognizerConfig,
     vault: Vault,
+    *,
+    readback: Optional[Callable[[Path], list[TextSegment]]] = None,
+    allowed_parts: Optional[Sequence[re.Pattern[str]]] = None,
+    extra_names: Sequence[str] = (),
 ) -> VerifyReport:
-    """重新讀取輸出檔並掃描殘留。"""
+    """重新讀取輸出檔並掃描殘留。
+
+    * ``readback`` —— 點樣由磁碟讀返輸出檔（AI 版本 handler 提供）；
+      冇就用 ``get_handler(path)``
+    * ``allowed_parts`` —— 輸出係 zip（例如乾淨 xlsx）時，只准出現呢啲 part；
+      所有 part 嘅原始內容亦會掃一次已知實體
+    * ``extra_names`` —— 輸出檔名／資料夾名，同樣唔准含已知實體
+    """
     report = VerifyReport()
     path = Path(output_path)
     if not path.exists():
@@ -104,9 +117,19 @@ def verify_output(
     known = _known_terms(recognizer_config, vault, settings)
     prefix_map = _significant_prefixes(known)
 
+    # --- 檔名 ---
+    for name in extra_names:
+        for term, (pattern, _entity_type, _exact) in known.items():
+            if pattern.search(name):
+                report.leaks.append(Leak(term, "filename", name))
+
+    # --- zip 結構白名單 + 原始內容掃描 ---
+    if allowed_parts is not None:
+        _verify_zip(path, allowed_parts, known, report)
+
     # 重新由磁碟讀——唔用記憶體入面嗰份，確保驗證獨立於脫敏流程
-    handler = get_handler(path)
-    for seg in handler.segments():
+    segments = readback(path) if readback is not None else get_handler(path).segments()
+    for seg in segments:
         report.segments_scanned += 1
         text = seg.text
         if not text.strip():
@@ -158,6 +181,25 @@ def verify_output(
     # 去重，保持順序
     report.residual_warnings = list(dict.fromkeys(report.residual_warnings))
     return report
+
+
+def _verify_zip(
+    path: Path,
+    allowed_parts: Sequence[re.Pattern[str]],
+    known: dict[str, tuple[re.Pattern[str], str, bool]],
+    report: VerifyReport,
+) -> None:
+    with zipfile.ZipFile(path) as zf:
+        for name in zf.namelist():
+            if not any(p.fullmatch(name) for p in allowed_parts):
+                report.leaks.append(Leak("<unexpected part>", f"zip:{name}", ""))
+            raw = zf.read(name).decode("utf-8", errors="ignore")
+            for term, (pattern, _entity_type, _exact) in known.items():
+                match = pattern.search(raw)
+                if match:
+                    report.leaks.append(
+                        Leak(term, f"zip:{name}", _context(raw, match.start(), match.end()))
+                    )
 
 
 def _known_terms(

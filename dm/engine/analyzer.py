@@ -308,3 +308,36 @@ def resolve_overlaps(candidates: Iterable[Detection]) -> list[Detection]:
             continue
         accepted.append(cand)
     return sorted(accepted, key=lambda d: d.start)
+
+
+def force_whole_span(
+    text: str, detections: list[Detection], entity_type: str
+) -> list[Detection]:
+    """令一段「一定要遮」嘅文字（例如批註作者名）必然被遮。
+
+    * 去頭尾空白後嘅範圍如果有一個偵測啱啱好覆蓋晒（例如字典認得「陳大文」
+      係 EMPLOYEE），就用返佢——咁 AI 先知批註人同正文嗰個人係同一個
+    * 否則成段當 ``entity_type`` 遮：作者名按定義就係人名，單獨一個名
+      NER 好易漏，唔可以靠偵測
+    """
+    stripped = text.strip()
+    if not stripped:
+        return []
+    start = text.index(stripped)
+    end = start + len(stripped)
+    for d in detections:
+        if d.start == start and d.end == end:
+            d.decision = "mask"
+            return [d]
+    return [
+        Detection(
+            start=start,
+            end=end,
+            entity_type=entity_type,
+            score=1.0,
+            text=stripped,
+            recognizer="forced",
+            tier=CUSTOM_TIER,
+            decision="mask",
+        )
+    ]

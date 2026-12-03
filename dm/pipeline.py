@@ -10,10 +10,12 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Optional
 
 from dm.config import RecognizerConfig, Settings
-from dm.engine.analyzer import Detection, MaskingAnalyzer
+from dm.engine.analyzer import Detection, MaskingAnalyzer, force_whole_span
 from dm.engine.operator import DeterministicReplace
+from dm.export.model import ExportOptions
 from dm.io.base import TextSegment, get_handler
 from dm.offline import harden
 from dm.vault import Vault
@@ -23,6 +25,17 @@ harden()
 from presidio_analyzer import RecognizerResult  # noqa: E402
 from presidio_anonymizer import AnonymizerEngine  # noqa: E402
 from presidio_anonymizer.entities import OperatorConfig  # noqa: E402
+
+
+MODES = ("ai", "keep")
+
+# 原格式模式唔會處理嘅位置——呢個模式已凍結，唔再補漏
+KEEP_FORMAT_WARNING = (
+    "原格式模式唔會處理圖片、內嵌物件、圖表數據、樞紐分析快取、批註人名清單"
+    "（people.xml）、以數字儲存嘅電話號碼。唔建議將呢個輸出上載俾 AI；"
+    "請改用預設嘅 AI 版本。"
+)
+_OFFICE_SUFFIXES = {".docx", ".xlsx", ".xlsm", ".pptx"}
 
 
 # ---------------------------------------------------------------------------
@@ -55,6 +68,7 @@ class MaskResult:
     metadata_actions: list[str] = field(default_factory=list)
     leaks: list[str] = field(default_factory=list)
     residual_warnings: list[str] = field(default_factory=list)
+    dropped: Counter = field(default_factory=Counter)
     aborted: bool = False
     abort_reason: str = ""
     verify: "object | None" = None
@@ -88,7 +102,14 @@ class Masker:
         settings: Settings,
         recognizer_config: RecognizerConfig,
         vault: Vault,
+        *,
+        mode: str = "ai",
+        export_options: Optional[ExportOptions] = None,
     ) -> None:
+        if mode not in MODES:
+            raise ValueError(f"mode 必須係 {MODES} 其中之一，收到 {mode!r}")
+        self.mode = mode
+        self.export_options = export_options or ExportOptions()
         self.settings = settings
         self.policy = settings.policy
         self.vault = vault
@@ -99,19 +120,30 @@ class Masker:
         self.anonymizer.add_anonymizer(DeterministicReplace)
 
     # ------------------------------------------------------------------
-    def mask_file(self, input_path: str | Path, output_path: Path | None = None) -> MaskResult:
+    def mask_file(
+        self,
+        input_path: str | Path,
+        output_path: Path | None = None,
+        *,
+        rel_dir: Optional[Path] = None,
+    ) -> MaskResult:
         src = Path(input_path)
         if not src.exists():
             raise FileNotFoundError(f"搵唔到輸入檔案：{src}")
 
         result = MaskResult(source=src)
-        handler = get_handler(src)
+        handler = get_handler(src, mode=self.mode, options=self.export_options)
         segments = handler.segments()
+        result.dropped = Counter(getattr(handler, "dropped", None) or {})
+        if self.mode == "keep" and src.suffix.lower() in _OFFICE_SUFFIXES:
+            result.warnings.append(KEEP_FORMAT_WARNING)
 
         # ---- 第一輪：偵測全部段落，決定去留 ----
         planned: list[tuple[TextSegment, list[Detection]]] = []
         for seg in segments:
             detections = self.analyzer.analyze(seg.text)
+            if seg.force_entity:
+                detections = force_whole_span(seg.text, detections, seg.force_entity)
             # 保護區（Markdown code block / inline code）嘅語意：
             #
             #   豁免  規則式 regex 同 NER 猜測
@@ -194,7 +226,8 @@ class Masker:
         result.metadata_actions = handler.scrub_metadata()
 
         # ---- 寫檔 ----
-        out = Path(output_path) if output_path else self._default_output(src)
+        suffix = getattr(handler, "output_suffix", src.suffix)
+        out = Path(output_path) if output_path else self._default_output(src, suffix)
         out.parent.mkdir(parents=True, exist_ok=True)
         handler.save(out)
         result.output = out
@@ -218,7 +251,13 @@ class Masker:
             from dm.verify import verify_output
 
             report = verify_output(
-                out, self.settings, self.recognizer_config, self.vault
+                out,
+                self.settings,
+                self.recognizer_config,
+                self.vault,
+                readback=getattr(handler, "readback", None),
+                allowed_parts=getattr(handler, "allowed_parts", None),
+                extra_names=self._name_parts(out),
             )
             result.verify = report
             result.residual_warnings = list(report.residual_warnings)
@@ -290,9 +329,18 @@ class Masker:
             decision=decision,
         )
 
-    def _default_output(self, src: Path) -> Path:
+    def _default_output(self, src: Path, suffix: str) -> Path:
         out_dir = self.settings.output_dir
-        return out_dir / f"{src.stem}_masked{src.suffix}"
+        return out_dir / f"{src.stem}_masked{suffix}"
+
+    def _name_parts(self, out: Path) -> tuple[str, ...]:
+        """輸出路徑入面由我哋決定嘅部分（相對 output_dir），交俾後掃驗證查檔名。"""
+        try:
+            return Path(out).resolve().relative_to(
+                Path(self.settings.output_dir).resolve()
+            ).parts
+        except ValueError:
+            return (Path(out).name,)
 
 
 # ---------------------------------------------------------------------------
