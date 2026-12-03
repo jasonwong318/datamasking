@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Callable, Optional, Protocol
 
 
 @dataclass
@@ -37,6 +37,10 @@ class TextSegment:
 
     protected_ranges: list[tuple[int, int]] = field(default_factory=list)
     """唔可以替換嘅區間（例如 Markdown code block）。落喺呢啲範圍嘅偵測會被丟棄。"""
+
+    force_entity: Optional[str] = None
+    """非 None 時，呢段文字**一定**要遮（例如批註作者名）：偵測唔到就成段當呢個
+    entity type 遮蔽。見 :func:`dm.engine.analyzer.force_whole_span`。"""
 
     def is_protected(self, start: int, end: int) -> bool:
         return any(start < pe and ps < end for ps, pe in self.protected_ranges)
