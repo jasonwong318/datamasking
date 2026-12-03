@@ -119,6 +119,10 @@ class MaskingAnalyzer:
 
         # 要偵測嘅 entity type = 內建 + 自訂（+ 金額，如果開咗）
         entities = list(settings.entities)
+        if self.policy.mask_dates:
+            entities += settings.date_entities
+        else:
+            entities = [e for e in entities if e not in settings.date_entities]
         if self.policy.mask_amounts:
             entities += settings.amount_entities
         entities += self.custom.entity_types
@@ -359,43 +363,72 @@ def forced_surfaces(
     return out
 
 
-def forced_matches(
-    text: str,
-    forced: dict[str, str],
-    existing: list[Detection],
-    is_protected=None,
-) -> list[Detection]:
-    """喺 ``text`` 入面搵返啲強制實體嘅其他出現位置（例如批註人名喺正文）。
+class TermSweeper:
+    """「呢個檔案已經決定要遮」嘅寫法 → 搵返其他出現位置一齊遮。
 
-    NER 喺正文未必認得「Keith Lam」，但佢已經以批註人身份入咗 vault，
-    驗證會當漏網——所以要跟住遮。已有偵測覆蓋嘅位置唔重複加；
-    同一範圍嘅 hold 偵測就升級做 mask。
+    NER 係睇上下文嘅：同一個「信用期」可以喺 135 段認到、喺第 136 段漏咗；
+    批註人名「Keith Lam」喺正文 NER 根本唔識。後掃驗證會將 vault 入面任何
+    寫法嘅殘留當硬失敗，所以遮蔽嗰邊要先做一致性掃描：同一個寫法一律遮。
+
+    所有詞砌成一條 regex（長詞優先），幾千個詞都只係掃一次。
     """
-    found: list[Detection] = []
-    for surface, entity_type in sorted(forced.items(), key=lambda kv: -len(kv[0])):
-        for variant in term_variants(surface):
-            for m in re.finditer(build_term_regex(variant), text):
-                start, end = m.start(), m.end()
-                if is_protected is not None and is_protected(start, end):
-                    continue
-                clash = [
-                    d for d in existing + found if start < d.end and d.start < end
-                ]
-                if clash:
-                    for d in clash:
-                        if (d.start, d.end) == (start, end):
-                            d.decision = "mask"
-                    continue
-                found.append(
-                    Detection(
-                        start=start,
-                        end=end,
-                        entity_type=entity_type,
-                        score=1.0,
-                        text=m.group(0),
-                        recognizer="forced",
-                        tier=CUSTOM_TIER,
-                        decision="mask",
-                    )
+
+    def __init__(self, terms: dict[str, str]) -> None:
+        self.types: dict[str, str] = {}
+        for surface, entity_type in terms.items():
+            for variant in term_variants(surface):
+                self.types.setdefault(variant, entity_type)
+        ordered = sorted(self.types, key=len, reverse=True)
+        self.pattern = (
+            re.compile("|".join(f"(?:{build_term_regex(v)})" for v in ordered))
+            if ordered
+            else None
+        )
+
+    def __bool__(self) -> bool:
+        return self.pattern is not None
+
+    def matches(
+        self, text: str, existing: list[Detection], is_protected=None
+    ) -> list[Detection]:
+        """回傳新增嘅偵測。已有偵測覆蓋嘅位置唔重複加；同一範圍嘅 hold 就升級做 mask。"""
+        if self.pattern is None:
+            return []
+        found: list[Detection] = []
+        pos = 0
+        while True:
+            m = self.pattern.search(text, pos)
+            if m is None:
+                break
+            start, end = m.start(), m.end()
+            same = [d for d in existing if (d.start, d.end) == (start, end)]
+            if same:  # 同一範圍已有偵測（可能係 hold／skip）→ 升級做 mask
+                for d in same:
+                    if d.decision != "mask":
+                        d.decision = "mask"
+                        d.entity_type = self.types[m.group(0)]
+                pos = end
+                continue
+            # skip 嘅偵測唔會遮，唔可以擋住掃描
+            clash = any(
+                start < d.end and d.start < end
+                for d in existing
+                if d.decision != "skip"
+            )
+            if clash or (is_protected is not None and is_protected(start, end)):
+                pos = start + 1  # 撞咗就喺入面再搵短啲嘅詞
+                continue
+            pos = end
+            found.append(
+                Detection(
+                    start=start,
+                    end=end,
+                    entity_type=self.types[m.group(0)],
+                    score=1.0,
+                    text=m.group(0),
+                    recognizer="consistency",
+                    tier=CUSTOM_TIER,
+                    decision="mask",
                 )
-    return found
+            )
+        return found

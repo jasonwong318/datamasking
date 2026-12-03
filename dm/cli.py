@@ -71,6 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--mask-floor", type=float, help="低過呢個分數當噪音（預設 0.35）")
     m.add_argument("--confident", type=float, help="高過呢個分數唔使覆核（預設 0.60）")
     m.add_argument("--mask-amounts", action="store_true", help="連金額都遮（預設唔遮）")
+    m.add_argument("--mask-dates", action="store_true", help="連日期都遮（預設唔遮）")
     m.add_argument("--no-verify", action="store_true", help="略過後掃驗證（唔建議）")
     m.add_argument("--vault-password", help="mapping table AES-256 加密密碼")
     m.add_argument(
@@ -169,6 +170,8 @@ def _load(args: argparse.Namespace) -> tuple[Settings, RecognizerConfig]:
             setattr(settings.policy, attr, value)
     if getattr(args, "mask_amounts", False):
         settings.policy.mask_amounts = True
+    if getattr(args, "mask_dates", False):
+        settings.policy.mask_dates = True
     if getattr(args, "no_verify", False):
         settings.policy.post_mask_verify = False
     if getattr(args, "output_dir", None):

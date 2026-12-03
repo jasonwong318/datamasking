@@ -239,6 +239,7 @@ python -m dm review --project 2026Q1審計 --entity-type VENDOR
 | `--confident 0.60` | 高過呢個唔使覆核 |
 | `--low-score-policy mask\|hold\|abort` | 低分實體點處理 |
 | `--mask-amounts` | 連金額都遮（預設**唔遮**，見下文） |
+| `--mask-dates` | 連日期都遮（預設**唔遮**，見下文） |
 | `--vault-password` | mapping table 加密密碼（或設 `DM_VAULT_PASSWORD` 環境變數） |
 | `--no-verify` | 略過後掃驗證（**唔建議**） |
 | `--keep-format` | 輸出原格式 docx／xlsx／pptx（**唔建議上載俾 AI**，見附錄） |
@@ -361,6 +362,20 @@ patterns:
 ```bash
 python -m dm mask --input x.docx --project P --mask-amounts
 ```
+
+### 4.6 日期脫敏預設關閉
+
+`config/settings.yaml` 設 `mask_dates: false`。
+
+**理由**：合同同底稿分析好依賴日期（生效日、付款時序），日期本身好少可以識別到人。
+而且中文 NER 認日期好唔穩定——「30 日」「信用期」都會當成日期，開咗會將條款
+同金額拆到亂晒。真係需要遮先開：
+
+```bash
+python -m dm mask --input x.docx --project P --mask-dates
+```
+
+GUI 側欄亦有「連日期都遮」。
 
 ---
 

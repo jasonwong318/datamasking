@@ -41,7 +41,7 @@ UPLOAD_TYPES = sorted(s.lstrip(".") for s in SUPPORTED_SUFFIXES)
 # ---------------------------------------------------------------------------
 @st.cache_resource(show_spinner="載入 NER 模型中…")
 def _load_masker(profile: str, mask_floor: float, confident: float,
-                 policy: str, mask_amounts: bool, project: str,
+                 policy: str, mask_amounts: bool, mask_dates: bool, project: str,
                  output_dir: str, vault_dir: str, keep_format: bool,
                  include_hidden: bool, include_comments: bool):
     from dm.export.model import ExportOptions
@@ -54,6 +54,7 @@ def _load_masker(profile: str, mask_floor: float, confident: float,
     settings.policy.confident = confident
     settings.policy.low_score_policy = policy
     settings.policy.mask_amounts = mask_amounts
+    settings.policy.mask_dates = mask_dates
     settings.output_dir = Path(output_dir)
     settings.vault_dir = Path(vault_dir)
 
@@ -145,6 +146,10 @@ with st.sidebar:
         "連金額都遮", value=False,
         help="預設唔遮：遮咗銀碼，個 AI 就做唔到分析性覆核",
     )
+    mask_dates = st.checkbox(
+        "連日期都遮", value=False, key="mask_dates",
+        help="預設唔遮：合同同底稿分析靠日期（生效日、付款時序）",
+    )
 
     st.subheader("輸出")
     st.caption(
@@ -187,7 +192,7 @@ with tab_mask:
 
     if uploaded and st.button("開始脫敏", type="primary"):
         masker, settings, vault = _load_masker(
-            profile, mask_floor, confident, policy, mask_amounts,
+            profile, mask_floor, confident, policy, mask_amounts, mask_dates,
             project, output_dir, vault_dir, keep_format,
             include_hidden, include_comments,
         )

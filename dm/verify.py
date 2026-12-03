@@ -132,7 +132,7 @@ def verify_output(
     for name in extra_names:
         for term, (pattern, _entity_type, exact) in known.items():
             if pattern.search(name):
-                if _is_weak_term(term, exact):
+                if is_weak_term(term, exact):
                     _weak(term, "filename")
                 else:
                     report.leaks.append(Leak(term, "filename", name))
@@ -154,7 +154,7 @@ def verify_output(
             match = pattern.search(text)
             if not match:
                 continue
-            if _is_weak_term(term, exact):
+            if is_weak_term(term, exact):
                 _weak(term, seg.locator)
                 continue
             # 保護區（Markdown code block）入面嘅命中：
@@ -216,7 +216,7 @@ def _verify_zip(
     strong = {
         term: pattern
         for term, (pattern, _entity_type, exact) in known.items()
-        if not _is_weak_term(term, exact)
+        if not is_weak_term(term, exact)
     }
     with zipfile.ZipFile(path) as zf:
         for name in zf.namelist():
@@ -269,7 +269,7 @@ def _zip_part_texts(data: bytes) -> list[str]:
     return texts
 
 
-def _is_weak_term(term: str, exact: bool) -> bool:
+def is_weak_term(term: str, exact: bool) -> bool:
     """vault 入面嘅短數字（少過 6 位）——硬失敗會誤殺正常內容。
 
     公司字典（精準名單）入面嘅詞永遠唔算弱。

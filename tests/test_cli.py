@@ -123,3 +123,31 @@ def test_collect_inputs_skips_office_lock_files(tmp_path):  # review M7
     (tmp_path / "~$合約.docx").write_bytes(b"lock")
     names = [p.name for p, _rel in _collect_inputs([str(tmp_path)], for_mask=True)]
     assert names == ["合約.docx"]
+
+
+# ---------------------------------------------------------------------------
+# 日期預設唔遮（spec §6.6 第 3 點、§11 第 4 點）
+# ---------------------------------------------------------------------------
+_DATED = "合約於2025年3月12日生效，付款期為簽約後30日。"
+
+
+def test_dates_kept_by_default(tmp_path):
+    (tmp_path / "in").mkdir()
+    src = tmp_path / "in" / "d.txt"
+    src.write_text(_DATED, encoding="utf-8")
+    assert main(["mask", "-i", str(src), *_common(tmp_path)]) == 0
+    (out,) = (tmp_path / "out").glob("*_masked.txt")
+    text = out.read_text(encoding="utf-8")
+    assert "2025年3月12日" in text and "DATE_TIME" not in text
+    assert "日期脫敏         : 關閉（預設）" in _log(tmp_path)
+
+
+def test_mask_dates_flag(tmp_path):
+    (tmp_path / "in").mkdir()
+    src = tmp_path / "in" / "d.txt"
+    src.write_text(_DATED, encoding="utf-8")
+    assert main(["mask", "-i", str(src), "--mask-dates", *_common(tmp_path)]) == 0
+    (out,) = (tmp_path / "out").glob("*_masked.txt")
+    text = out.read_text(encoding="utf-8")
+    assert "2025年3月12日" not in text and "DATE_TIME_" in text
+    assert "日期脫敏         : 開啟" in _log(tmp_path)

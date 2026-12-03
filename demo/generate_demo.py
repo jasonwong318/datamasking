@@ -80,7 +80,7 @@ class DemoBuilder:
         s = self._seg("interview.p1")
         s.add("本次訪談由內部審計部")
         s.add(e0["name"], "PERSON").add(e0["title"]).add("主持，日期 ")
-        s.add("2025年3月12日", "DATE_TIME").add("，地點 ")
+        s.add("2025年3月12日").add("，地點 ")  # 日期預設唔遮（商業內容）
         s.add(self.sites[0]["code"], "SITE_CODE").add("廠區會議室。")
         out.append(s)
 

@@ -185,3 +185,92 @@ def test_forced_author_swept_from_filename(ai_masker, monkeypatch, tmp_path):  #
     result = ai_masker.mask_file(src)
     assert result.ok, result.leaks
     assert "Keith Lam" not in result.output.name
+
+
+class _SpottyAnalyzer:
+    """模擬 NER 時靈時唔靈：只喺第一次見到 ``term`` 嗰段先偵測到。"""
+
+    def __init__(self, real, term, entity_type="ORGANIZATION"):
+        self.real, self.term, self.entity_type, self.seen = real, term, entity_type, False
+
+    def analyze(self, text):
+        from dm.engine.analyzer import NER_TIER, Detection
+
+        out = self.real.analyze(text)
+        i = text.find(self.term)
+        if i >= 0 and not self.seen:
+            self.seen = True
+            out.append(Detection(i, i + len(self.term), self.entity_type, 0.85, self.term, "fake-ner", NER_TIER))
+        return out
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+
+class _TwoBodies(FakeHandler):
+    def __init__(self, a, b):
+        super().__init__(a, b)
+
+    def segments(self):
+        segs = super().segments()
+        segs[1].force_entity = None
+        return segs
+
+
+def test_detected_once_masked_everywhere_in_file(ai_masker, monkeypatch, fake_src):
+    """NER 喺一段認到、另一段漏咗——同一個寫法要一律遮，唔可以令成個檔出唔到。"""
+    handler = _TwoBodies("海鷗方案 負責交付", "再由 海鷗方案 跟進")
+    monkeypatch.setattr(pipeline, "get_handler", lambda *a, **k: handler)
+    monkeypatch.setattr(ai_masker, "analyzer", _SpottyAnalyzer(ai_masker.analyzer, "海鷗方案"))
+    result = ai_masker.mask_file(fake_src)
+    assert result.ok, result.leaks
+    assert "海鷗方案" not in result.output.read_text(encoding="utf-8")
+
+
+def test_vault_term_from_earlier_file_masked(ai_masker, vault, monkeypatch, fake_src):
+    """同一個專案之前嘅檔案已經遮過嘅名，今個檔 NER 漏咗都要遮。"""
+    code = vault.code_for("ORGANIZATION", "海鷗方案")
+    _use_fake(monkeypatch, "由 海鷗方案 提供", "Keith Lam")
+    result = ai_masker.mask_file(fake_src)
+    assert result.ok, result.leaks
+    assert code in result.output.read_text(encoding="utf-8")
+
+
+def test_short_vault_number_not_swept(ai_masker, vault, monkeypatch, fake_src):
+    """vault 入面嘅短數字（例如誤判做日期嘅 30）唔好一律遮——會整爛金額同條款。"""
+    vault.code_for("DATE_TIME", "30")
+    _use_fake(monkeypatch, "信用期 30 日", "Keith Lam")
+    result = ai_masker.mask_file(fake_src)
+    assert "30 日" in result.output.read_text(encoding="utf-8")
+
+
+def test_sweeper_retries_inside_a_clashing_match():
+    """長詞撞到已有偵測，要喺佢入面再搵短詞，唔可以成段跳過。"""
+    from dm.engine.analyzer import NER_TIER, Detection, TermSweeper
+
+    text = "於 2026 年 4 月 28 日前交付"
+    start = text.index("2026")
+    end = text.index(" 日前")
+    existing = [Detection(start, end, "DATE_TIME", 0.85, text[start:end], "ner", NER_TIER)]
+    found = TermSweeper({"28 日前": "DATE_TIME", "日前": "DATE_TIME"}).matches(text, existing)
+    assert [(d.text, d.start) for d in found] == [("日前", text.index("日前"))]
+
+
+def test_sweeper_ignores_skipped_detections():
+    """低過門檻（skip）嘅偵測唔會遮，唔可以擋住一致性掃描。"""
+    from dm.engine.analyzer import NER_TIER, Detection, TermSweeper
+
+    text = "由海鷗方案負責"
+    s = text.index("海鷗")
+    skipped = Detection(s, s + 2, "PERSON", 0.2, "海鷗", "ner", NER_TIER, decision="skip")
+    found = TermSweeper({"海鷗方案": "ORGANIZATION"}).matches(text, [skipped])
+    assert [d.text for d in found] == ["海鷗方案"]
+
+
+def test_sweeper_promoted_detection_takes_sweep_type():
+    """同一範圍嘅 skip／hold 升級做 mask 時，用返 vault 嘅類型，代號先一致。"""
+    from dm.engine.analyzer import NER_TIER, Detection, TermSweeper
+
+    held = Detection(0, 4, "PERSON", 0.4, "海鷗方案", "ner", NER_TIER, decision="hold")
+    TermSweeper({"海鷗方案": "ORGANIZATION"}).matches("海鷗方案負責", [held])
+    assert (held.decision, held.entity_type) == ("mask", "ORGANIZATION")

@@ -56,6 +56,7 @@ def write_processing_log(
         f"policy={settings.policy.low_score_policy}",
         f"繁簡正規化       : {'開啟' if settings.policy.traditional_to_simplified else '關閉'}",
         f"金額脫敏         : {'開啟' if settings.policy.mask_amounts else '關閉（預設）'}",
+        f"日期脫敏         : {'開啟' if settings.policy.mask_dates else '關閉（預設）'}",
         f"後掃驗證         : {'開啟' if settings.policy.post_mask_verify else '關閉'}",
         "",
     ]

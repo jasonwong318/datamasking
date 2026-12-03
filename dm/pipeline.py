@@ -16,11 +16,12 @@ from dm.config import RecognizerConfig, Settings
 from dm.engine.analyzer import (
     Detection,
     MaskingAnalyzer,
+    TermSweeper,
     force_whole_span,
-    forced_matches,
     forced_surfaces,
 )
 from dm.engine.operator import DeterministicReplace
+from dm.engine.zh_normalize import normalize_key
 from dm.export.model import ExportOptions
 from dm.io.base import TextSegment, apply_replacements, get_handler
 from dm.naming import OutputNamer
@@ -171,13 +172,13 @@ class Masker:
             if detections:
                 planned.append((seg, detections))
 
-        # ---- 強制實體（批註人名）喺其他段落再出現：跟住遮 ----
-        forced = forced_surfaces(planned)
-        if forced:
+        # ---- 一致性掃描：已決定要遮嘅寫法（今個檔 + 專案 vault）一律遮 ----
+        sweeper = self._sweeper(planned)
+        if sweeper:
             by_seg = {id(seg): dets for seg, dets in planned}
             for seg in segments:
                 dets = by_seg.setdefault(id(seg), [])
-                dets.extend(forced_matches(seg.text, forced, dets, seg.is_protected))
+                dets.extend(sweeper.matches(seg.text, dets, seg.is_protected))
             planned = [(seg, by_seg[id(seg)]) for seg in segments if by_seg[id(seg)]]
 
         # ---- abort 政策：有低信心項目就唔出檔，逼人手覆核 ----
@@ -247,7 +248,7 @@ class Masker:
         out = (
             Path(output_path)
             if output_path
-            else self.namer.path_for(src, suffix, rel_dir, forced=forced)
+            else self.namer.path_for(src, suffix, rel_dir, sweeper=sweeper)
         )
         out.parent.mkdir(parents=True, exist_ok=True)
         handler.save(out)
@@ -344,6 +345,29 @@ class Masker:
         ).text
 
     # ------------------------------------------------------------------
+    def _sweeper(self, planned: list[tuple[TextSegment, list[Detection]]]) -> TermSweeper:
+        """要一致遮蔽嘅寫法：強制實體 → 今個檔決定遮嘅 → vault 以前遮過嘅。
+
+        同後掃驗證嘅硬失敗範圍一致；短數字（``is_weak_term``）唔掃，
+        否則「30 日」「第 31 條」呢啲商業內容會被成批遮走。
+        """
+        from dm.verify import is_weak_term
+
+        terms = forced_surfaces(planned)
+        for _seg, detections in planned:
+            for d in detections:
+                if d.decision == "mask":
+                    terms.setdefault(d.text, d.entity_type)
+        never = {normalize_key(t) for t in self.settings.never_mask if t}
+        for entry in self.vault.entries():
+            for form in entry.surface_forms:
+                if normalize_key(form.strip()) not in never:
+                    terms.setdefault(form.strip(), entry.entity_type)
+        return TermSweeper({
+            t: et for t, et in terms.items()
+            if len(t.strip()) >= 2 and not is_weak_term(t, False)
+        })
+
     def _record(
         self, d: Detection, code: str, src: Path, decision: str
     ) -> DetectionRecord:
