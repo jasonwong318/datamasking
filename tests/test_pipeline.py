@@ -170,3 +170,12 @@ def test_restore_text_reports_unknown(vault):
 def test_code_pattern_accepts_escaped_underscore():
     m = build_code_pattern(["PERSON"]).search(r"見 PERSON\_001。")
     assert m and m.group(1) == "PERSON" and m.group(2) == "001"
+
+
+@pytest.mark.parametrize("escaped", [r"DATE\_TIME\_001", r"DATE_TIME\_001", r"DATE\_TIME_001"])
+def test_escaped_multi_underscore_type_restored(vault, escaped):  # review I1
+    code = vault.code_for("DATE_TIME", "二〇二四年三月一日")
+    assert code == "DATE_TIME_001"
+    text, restored, unknown = Restorer(vault).restore_text(f"簽署日：{escaped}。")
+    assert text == "簽署日：二〇二四年三月一日。"
+    assert restored["DATE_TIME"] == 1 and not unknown

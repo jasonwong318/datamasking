@@ -377,8 +377,12 @@ def build_code_pattern(entity_types: list[str]) -> re.Pattern[str]:
     """
     if not entity_types:
         return re.compile(r"(?!x)x")  # 永不匹配
-    alts = "|".join(re.escape(t) for t in sorted(entity_types, key=len, reverse=True))
-    # ``(?:\\)?_``：Markdown 會將 ``_`` 轉義做 ``\\_``，AI 回覆成日照抄
+    # ``(?:\\)?_``：Markdown 會將 ``_`` 轉義做 ``\\_``，AI 回覆成日照抄——
+    # 類型名入面嘅底線（``DATE\\_TIME``）都一樣
+    alts = "|".join(
+        re.escape(t).replace("_", r"(?:\\)?_")
+        for t in sorted(entity_types, key=len, reverse=True)
+    )
     return re.compile(
         rf"(?<![A-Za-z])({alts})(?:\\)?_([0-9]{{3,}})(?![0-9])", re.IGNORECASE
     )
@@ -434,7 +438,7 @@ class Restorer:
         spans: list[tuple[int, int, str]] = []
 
         for m in self.pattern.finditer(text):
-            code = f"{m.group(1).upper()}_{m.group(2)}"
+            code = f"{m.group(1).replace(chr(92), '').upper()}_{m.group(2)}"
             entry = self.vault.lookup(code)
             if entry is None:
                 # AI 幻覺出嚟嘅代號：原封不動保留，但記入警告
