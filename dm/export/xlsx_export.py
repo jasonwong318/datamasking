@@ -28,6 +28,7 @@ from dm.export.model import (
     DROP_HIDDEN_SHEET,
     DROP_HYPERLINK,
     DROP_IMAGE,
+    DROP_NUMBER_FORMAT,
     DROP_PIVOT,
     DROP_TEXT_SHAPE,
     NOTE_HIDDEN_ROWCOL,
@@ -58,6 +59,41 @@ def safe_sheet_title(name: str, used: set, index: int) -> str:
         k += 1
     used.add(title.lower())
     return title
+
+
+# ---- 數字格式白名單 -----------------------------------------------------
+# 格式碼入面可以藏字（``0 \陳\大\文``、``[$鴻運]``、``"經手人…"``），
+# 會跟住個檔去 AI。只放行純格式符號同少量單位字；其餘改用一般格式並計數。
+_SAFE_LITERAL_CHARS = r"\s0-9\-+/():,.%$¥€£年月日時时分秒元萬万千百億亿個个天週周星期上下午"
+_CURRENCY = r"(?:HK\$|US\$|NT\$|S\$|A\$|C\$|RMB|CNY|HKD|USD|EUR|GBP|JPY|MOP|[$¥€£￥])"
+_FMT_BRACKET = re.compile(
+    r"\[(?:"
+    r"\$" + _CURRENCY + r"?(?:-[0-9A-Fa-f]+|-[a-z]{2}(?:-[A-Za-z]{2,4})*|-x-sys(?:date|time))?"
+    r"|Red|Black|Blue|Cyan|Green|Magenta|White|Yellow|Color\d{1,2}"
+    r"|[<>=]{1,2}-?\d+(?:\.\d+)?"
+    r"|h+|m+|s+|DBNum\d"
+    r")\]",
+    re.IGNORECASE,
+)
+_FMT_QUOTED = re.compile(r'"([^"]*)"')
+_FMT_ESCAPED = re.compile(r"[\\!_*](.)")
+_SAFE_LITERAL = re.compile(rf"(?:{_CURRENCY}|[{_SAFE_LITERAL_CHARS}])*")
+_FMT_REST = re.compile(r"[0#?.,%Ee+\-/:;()@ $¥€£yYmMdDhHsSaApPgGbB]*")
+
+
+def is_safe_number_format(fmt: str) -> bool:
+    """數字格式淨係得格式符號、貨幣同單位字（年月日、元、HK$ 等）就安全。"""
+    rest = re.sub("General", "", fmt, flags=re.IGNORECASE)
+    rest = _FMT_BRACKET.sub("", rest)
+    for m in _FMT_QUOTED.finditer(rest):
+        if not _SAFE_LITERAL.fullmatch(m.group(1)):
+            return False
+    rest = _FMT_QUOTED.sub("", rest)
+    for m in _FMT_ESCAPED.finditer(rest):
+        if not _SAFE_LITERAL.fullmatch(m.group(1)):
+            return False
+    rest = _FMT_ESCAPED.sub("", rest)
+    return bool(_FMT_REST.fullmatch(rest))
 
 
 def _is_int_like(value) -> bool:
@@ -247,8 +283,11 @@ class CleanXlsxHandler:
                 elif value is not None:
                     plan.cells[key] = value
                 fmt = fcell.number_format
-                if value is not None and fmt and fmt != "General" and '"' not in fmt:
-                    plan.formats[key] = fmt
+                if value is not None and fmt and fmt != "General":
+                    if is_safe_number_format(fmt):
+                        plan.formats[key] = fmt
+                    else:
+                        self.dropped[DROP_NUMBER_FORMAT] += 1
                 if fcell.comment is not None and (fcell.comment.text or "").strip():
                     if self.options.include_comments:
                         plan.comments[key] = self._comment(fcell.comment, ref)

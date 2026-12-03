@@ -9,6 +9,7 @@ import zipfile
 from types import SimpleNamespace
 
 import openpyxl
+import pytest
 
 from dm.export.model import (
     DROP_DATA_VALIDATION,
@@ -199,3 +200,47 @@ def test_sensitive_header_not_hidden_by_year_in_title(tmp_path):  # review I5
     ws["A4"], ws["B4"] = "甲", 91234567
     h = CleanXlsxHandler(_save(wb, tmp_path / "y.xlsx"), ExportOptions())
     assert any(s.locator.endswith("!B4") for s in h.segments())
+
+
+@pytest.mark.parametrize("fmt", [
+    "#,##0.00", "0%", "0.00E+00", "yyyy-mm-dd", "yyyy\\年m\\月d\\日", '0"元"', '"HK$"#,##0',
+    "[$-409]d-mmm-yy", "[Red]-#,##0", "#,##0_);(#,##0)", "[h]:mm:ss", "[$¥-804]#,##0",
+    "h:mm AM/PM", "@", "0.0;[Red]-0.0;\\-",
+])
+def test_safe_number_formats_kept(fmt):  # review I6
+    from dm.export.xlsx_export import is_safe_number_format
+
+    assert is_safe_number_format(fmt), fmt
+
+
+@pytest.mark.parametrize("fmt", [
+    "0 \\陳\\大\\文", "[$鴻運]#,##0", '0"經手人陳大文"', '"Keith"0', "0 \\K\\e\\i\\t\\h", "[$Jason-409]0",
+])
+def test_text_bearing_number_formats_dropped(fmt):  # review I6
+    from dm.export.xlsx_export import is_safe_number_format
+
+    assert not is_safe_number_format(fmt), fmt
+
+
+def test_unsafe_number_format_counted_and_not_copied(tmp_path):  # review I6
+    from dm.export.model import DROP_NUMBER_FORMAT, ExportOptions
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws["A1"] = 5
+    ws["A1"].number_format = "0 \\陳\\大\\文"
+    ws["A2"] = 6
+    ws["A2"].number_format = "#,##0.00"
+    h = CleanXlsxHandler(_save(wb, tmp_path / "f.xlsx"), ExportOptions())
+    assert h.dropped[DROP_NUMBER_FORMAT] == 1
+    h.save(tmp_path / "o.xlsx")
+    out = openpyxl.load_workbook(tmp_path / "o.xlsx").worksheets[0]
+    assert out["A1"].number_format == "General" and out["A2"].number_format == "#,##0.00"
+
+
+def test_all_builtin_number_formats_are_safe():  # review I6：唔可以誤殺 Excel 內建格式
+    from openpyxl.styles.numbers import BUILTIN_FORMATS
+
+    from dm.export.xlsx_export import is_safe_number_format
+
+    assert [v for v in BUILTIN_FORMATS.values() if not is_safe_number_format(v)] == []
