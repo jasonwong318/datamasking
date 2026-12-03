@@ -112,7 +112,10 @@ _TOOL_ARTEFACTS = (
 
 
 def _is_tool_artefact(path: Path) -> bool:
-    return any(path.stem.startswith(prefix) for prefix in _TOOL_ARTEFACTS)
+    # ``~$`` 開頭係 Office 開住檔時留低嘅鎖定檔，唔係真文件
+    return path.name.startswith("~$") or any(
+        path.stem.startswith(prefix) for prefix in _TOOL_ARTEFACTS
+    )
 
 
 def _collect_inputs(

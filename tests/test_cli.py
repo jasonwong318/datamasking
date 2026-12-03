@@ -113,3 +113,13 @@ def test_restore_text_reads_utf8_even_with_legacy_locale_stdin(tmp_path, monkeyp
     assert main(["restore", "--text", *_common(tmp_path)]) == 0
     out = capsys.readouterr().out
     assert out == "陳大文 跟進：「覆核」"
+
+
+def test_collect_inputs_skips_office_lock_files(tmp_path):  # review M7
+    """Word／Excel 開住個檔會留低 ``~$合約.docx``（唔係真檔），唔好當輸入。"""
+    from dm.cli import _collect_inputs
+
+    (tmp_path / "合約.docx").write_bytes(b"x")
+    (tmp_path / "~$合約.docx").write_bytes(b"lock")
+    names = [p.name for p, _rel in _collect_inputs([str(tmp_path)], for_mask=True)]
+    assert names == ["合約.docx"]
