@@ -202,14 +202,19 @@ vault/                         # ★ 已加入 .gitignore
 
 ### 還原
 
-AI 回覆通常係一段文字，最方便係直接貼：
+AI 回覆通常係一段文字。最方便係用 GUI「還原」分頁嘅「貼上 AI 回覆」框，
+貼完㩒「還原文字」。
+
+用 command line 就將 AI 回覆存做 `AI回覆.txt`（UTF-8），然後：
 
 ```bash
-# 將 AI 回覆存做 AI回覆.txt，然後：
-python -m dm restore --text --project 2026Q1審計 < AI回覆.txt > 還原後.md
+python -m dm restore --input AI回覆.txt --project 2026Q1審計
 ```
 
-或者用 GUI「還原」分頁嘅「貼上 AI 回覆」框，貼完㩒「還原文字」。
+會喺同一個資料夾生成 `AI回覆_restored.txt`。Windows PowerShell 同 cmd 都用得。
+
+> macOS／Linux／Git Bash 亦可以用 `restore --text … < AI回覆.txt > 還原後.md`；
+> Windows PowerShell 唔支援 `<`，請用上面 `--input` 嗰個寫法。
 
 AI 輸出係檔案（docx／xlsx／md 等）就用 `--input`：
 
