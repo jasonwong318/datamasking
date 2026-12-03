@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import Optional
 
 from dm import __version__
 from dm.config import PROFILE_MODELS, RecognizerConfig, Settings
@@ -89,37 +90,45 @@ def build_parser() -> argparse.ArgumentParser:
 # ---------------------------------------------------------------------------
 # 工具自己產生嘅報告，唔應該當成待處理文件
 # （尤其係 review_queue——還原佢等於將待覆核清單反遮蔽返做真名）
-_TOOL_ARTEFACTS = ("processing_log", "review_queue", "mapping_table", "ground_truth")
+_TOOL_ARTEFACTS = (
+    "processing_log", "review_queue", "mapping_table", "ground_truth", "AI使用說明",
+)
 
 
 def _is_tool_artefact(path: Path) -> bool:
     return any(path.stem.startswith(prefix) for prefix in _TOOL_ARTEFACTS)
 
 
-def _collect_inputs(paths: list[str], *, for_mask: bool) -> list[Path]:
+def _collect_inputs(
+    paths: list[str], *, for_mask: bool
+) -> list[tuple[Path, Optional[Path]]]:
     """展開檔案／目錄清單。
 
     mask 同 restore 對已脫敏檔嘅取態啱啱相反：
 
     * ``mask``    —— 要**跳過** ``_masked`` 檔，否則會將代號當成新實體再遮一次
     * ``restore`` —— ``_masked`` 檔正正就係要處理嘅對象
+
+    回傳 ``(檔案, 相對子目錄)``：目錄輸入時保留子目錄結構（子目錄名之後會脫敏），
+    直接喺目錄頂層或者單一檔案輸入時係 ``None``。
     """
-    files: list[Path] = []
+    files: list[tuple[Path, Optional[Path]]] = []
     for raw in paths:
         p = Path(raw)
         if p.is_dir():
-            files.extend(
-                sorted(
-                    f for f in p.rglob("*")
-                    if f.is_file()
-                    and f.suffix.lower() in SUPPORTED_SUFFIXES
-                    and "_restored" not in f.stem
-                    and not (for_mask and "_masked" in f.stem)
-                    and not _is_tool_artefact(f)
-                )
+            found = sorted(
+                f for f in p.rglob("*")
+                if f.is_file()
+                and f.suffix.lower() in SUPPORTED_SUFFIXES
+                and "_restored" not in f.stem
+                and not (for_mask and "_masked" in f.stem)
+                and not _is_tool_artefact(f)
             )
+            for f in found:
+                rel = f.parent.relative_to(p)
+                files.append((f, None if rel == Path(".") else rel))
         elif p.is_file():
-            files.append(p)
+            files.append((p, None))
         else:
             raise FileNotFoundError(f"搵唔到：{p}")
     if not files:
@@ -176,8 +185,8 @@ def cmd_mask(args: argparse.Namespace) -> int:
 
     results = []
     failed = False
-    for path in files:
-        result = masker.mask_file(path)
+    for path, rel_dir in files:
+        result = masker.mask_file(path, rel_dir=rel_dir)
         results.append((result, result.verify))
         if result.aborted:
             say(f"  ❌ {path.name} — 已中止：{result.abort_reason}")
@@ -239,7 +248,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
 
     vault = Vault(db, args.project)
     restorer = Restorer(vault)
-    for path in files:
+    for path, _rel_dir in files:
         result = restorer.restore_file(path)
         say(f"  ✓ {path.name} → {result.output.name}  還原 {result.total} 項")
         if result.unknown_codes:

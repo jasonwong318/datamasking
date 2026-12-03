@@ -17,6 +17,7 @@ from dm.engine.analyzer import Detection, MaskingAnalyzer, force_whole_span
 from dm.engine.operator import DeterministicReplace
 from dm.export.model import ExportOptions
 from dm.io.base import TextSegment, get_handler
+from dm.naming import OutputNamer
 from dm.offline import harden
 from dm.vault import Vault
 
@@ -115,6 +116,7 @@ class Masker:
         self.vault = vault
         self.recognizer_config = recognizer_config
         self.analyzer = MaskingAnalyzer(settings, recognizer_config)
+        self.namer = OutputNamer(self.analyzer, vault, settings.output_dir)
         self.anonymizer = AnonymizerEngine()
         # 註冊自訂 deterministic operator（Presidio 官方擴充點）
         self.anonymizer.add_anonymizer(DeterministicReplace)
@@ -227,7 +229,11 @@ class Masker:
 
         # ---- 寫檔 ----
         suffix = getattr(handler, "output_suffix", src.suffix)
-        out = Path(output_path) if output_path else self._default_output(src, suffix)
+        out = (
+            Path(output_path)
+            if output_path
+            else self.namer.path_for(src, suffix, rel_dir)
+        )
         out.parent.mkdir(parents=True, exist_ok=True)
         handler.save(out)
         result.output = out
@@ -328,10 +334,6 @@ class Masker:
             from_dictionary=d.is_custom,
             decision=decision,
         )
-
-    def _default_output(self, src: Path, suffix: str) -> Path:
-        out_dir = self.settings.output_dir
-        return out_dir / f"{src.stem}_masked{suffix}"
 
     def _name_parts(self, out: Path) -> tuple[str, ...]:
         """輸出路徑入面由我哋決定嘅部分（相對 output_dir），交俾後掃驗證查檔名。"""
