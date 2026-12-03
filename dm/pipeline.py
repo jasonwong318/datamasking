@@ -13,7 +13,13 @@ from pathlib import Path
 from typing import Optional
 
 from dm.config import RecognizerConfig, Settings
-from dm.engine.analyzer import Detection, MaskingAnalyzer, force_whole_span
+from dm.engine.analyzer import (
+    Detection,
+    MaskingAnalyzer,
+    force_whole_span,
+    forced_matches,
+    forced_surfaces,
+)
 from dm.engine.operator import DeterministicReplace
 from dm.export.model import ExportOptions
 from dm.io.base import TextSegment, apply_replacements, get_handler
@@ -165,6 +171,15 @@ class Masker:
             if detections:
                 planned.append((seg, detections))
 
+        # ---- 強制實體（批註人名）喺其他段落再出現：跟住遮 ----
+        forced = forced_surfaces(planned)
+        if forced:
+            by_seg = {id(seg): dets for seg, dets in planned}
+            for seg in segments:
+                dets = by_seg.setdefault(id(seg), [])
+                dets.extend(forced_matches(seg.text, forced, dets, seg.is_protected))
+            planned = [(seg, by_seg[id(seg)]) for seg in segments if by_seg[id(seg)]]
+
         # ---- abort 政策：有低信心項目就唔出檔，逼人手覆核 ----
         if self.policy.low_score_policy == "abort":
             low = [
@@ -232,7 +247,7 @@ class Masker:
         out = (
             Path(output_path)
             if output_path
-            else self.namer.path_for(src, suffix, rel_dir)
+            else self.namer.path_for(src, suffix, rel_dir, forced=forced)
         )
         out.parent.mkdir(parents=True, exist_ok=True)
         handler.save(out)

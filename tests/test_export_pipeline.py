@@ -165,3 +165,23 @@ def test_verify_crash_removes_unverified_output(ai_masker, monkeypatch, tmp_path
         ai_masker.mask_file(src)
     out_dir = ai_masker.settings.output_dir
     assert not list(Path(out_dir).glob("*_masked*"))
+
+
+def test_forced_author_swept_from_body(ai_masker, monkeypatch, fake_src):  # review I3
+    """批註人名喺正文再出現、NER 又漏咗——要跟住遮，唔可以令成個檔驗證失敗。"""
+    _use_fake(monkeypatch, "Keith Lam 已覆核此段，見 Keith Lam 備註", "Keith Lam")
+    result = ai_masker.mask_file(fake_src)
+    assert result.ok, result.leaks
+    text = result.output.read_text(encoding="utf-8")
+    body, author = text.split("\n")
+    assert "Keith Lam" not in text
+    assert body.count(author) == 2
+
+
+def test_forced_author_swept_from_filename(ai_masker, monkeypatch, tmp_path):  # review I3
+    src = tmp_path / "Keith Lam 覆核.fake"
+    src.write_text("x", encoding="utf-8")
+    _use_fake(monkeypatch, "本段冇敏感資料", "Keith Lam")
+    result = ai_masker.mask_file(src)
+    assert result.ok, result.leaks
+    assert "Keith Lam" not in result.output.name

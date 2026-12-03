@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
+from dm.engine.analyzer import forced_matches
 from dm.io.base import apply_replacements
 
 _FORBIDDEN = '<>:"/\\|?*'
@@ -23,10 +24,18 @@ class OutputNamer:
         self.out_dir = Path(out_dir)
         self._issued: set[Path] = set()
 
-    def mask_component(self, text: str, *, source_file: str) -> str:
-        """所有偵測（唔理信心分數、唔理 hold 政策）都換成代號。"""
+    def mask_component(
+        self, text: str, *, source_file: str, forced: Optional[dict[str, str]] = None
+    ) -> str:
+        """所有偵測（唔理信心分數、唔理 hold 政策）都換成代號。
+
+        ``forced`` —— 今個檔案一定要遮嘅寫法（例如批註人名），檔名有就照遮。
+        """
+        detections = list(self.analyzer.analyze(text))
+        if forced:
+            detections += forced_matches(text, forced, detections)
         reps = []
-        for d in self.analyzer.analyze(text):
+        for d in detections:
             code = self.vault.code_for(
                 d.entity_type,
                 d.text,
@@ -39,17 +48,22 @@ class OutputNamer:
         return apply_replacements(text, reps)
 
     def path_for(
-        self, src: Path, suffix: str, rel_dir: Optional[Path] = None
+        self,
+        src: Path,
+        suffix: str,
+        rel_dir: Optional[Path] = None,
+        *,
+        forced: Optional[dict[str, str]] = None,
     ) -> Path:
         src = Path(src)
         parts = []
         if rel_dir is not None:
             parts = [
-                _safe(self.mask_component(p, source_file=src.name))
+                _safe(self.mask_component(p, source_file=src.name, forced=forced))
                 for p in Path(rel_dir).parts
                 if p not in ("", ".")
             ]
-        stem = _safe(self.mask_component(src.stem, source_file=src.name)) or "file"
+        stem = _safe(self.mask_component(src.stem, source_file=src.name, forced=forced)) or "file"
         base = self.out_dir.joinpath(*parts)
         candidate = base / f"{stem}_masked{suffix}"
         n = 2

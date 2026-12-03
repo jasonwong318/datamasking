@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Iterable
 
@@ -12,6 +13,8 @@ from dm.engine.recognizers import (
     NER_TIER,
     CustomRecognizerBundle,
     build_custom_recognizers,
+    build_term_regex,
+    term_variants,
 )
 from dm.engine.zh_normalize import normalize_key, to_simplified
 from dm.offline import harden
@@ -341,3 +344,58 @@ def force_whole_span(
             decision="mask",
         )
     ]
+
+
+def forced_surfaces(
+    planned: Iterable[tuple[object, list[Detection]]]
+) -> dict[str, str]:
+    """收集「一定要遮」嘅段落（``force_entity``）實際遮咗嘅寫法 → 類型。"""
+    out: dict[str, str] = {}
+    for seg, detections in planned:
+        if getattr(seg, "force_entity", None):
+            for d in detections:
+                if len(d.text.strip()) >= 2:
+                    out.setdefault(d.text, d.entity_type)
+    return out
+
+
+def forced_matches(
+    text: str,
+    forced: dict[str, str],
+    existing: list[Detection],
+    is_protected=None,
+) -> list[Detection]:
+    """喺 ``text`` 入面搵返啲強制實體嘅其他出現位置（例如批註人名喺正文）。
+
+    NER 喺正文未必認得「Keith Lam」，但佢已經以批註人身份入咗 vault，
+    驗證會當漏網——所以要跟住遮。已有偵測覆蓋嘅位置唔重複加；
+    同一範圍嘅 hold 偵測就升級做 mask。
+    """
+    found: list[Detection] = []
+    for surface, entity_type in sorted(forced.items(), key=lambda kv: -len(kv[0])):
+        for variant in term_variants(surface):
+            for m in re.finditer(build_term_regex(variant), text):
+                start, end = m.start(), m.end()
+                if is_protected is not None and is_protected(start, end):
+                    continue
+                clash = [
+                    d for d in existing + found if start < d.end and d.start < end
+                ]
+                if clash:
+                    for d in clash:
+                        if (d.start, d.end) == (start, end):
+                            d.decision = "mask"
+                    continue
+                found.append(
+                    Detection(
+                        start=start,
+                        end=end,
+                        entity_type=entity_type,
+                        score=1.0,
+                        text=m.group(0),
+                        recognizer="forced",
+                        tier=CUSTOM_TIER,
+                        decision="mask",
+                    )
+                )
+    return found
