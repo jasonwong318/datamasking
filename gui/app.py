@@ -28,6 +28,7 @@ sys.path.insert(0, str(REPO))
 from dm import __version__  # noqa: E402
 from dm.ai_brief import build_ai_brief  # noqa: E402
 from dm.config import PROFILE_MODELS, RecognizerConfig, Settings  # noqa: E402
+from dm.errors import failure_reason  # noqa: E402
 from dm.io.base import SUPPORTED_SUFFIXES  # noqa: E402
 from dm.offline import assert_offline_ready  # noqa: E402
 from dm.pipeline import KEEP_FORMAT_WARNING  # noqa: E402
@@ -116,8 +117,11 @@ with st.sidebar:
         help="同一專案跨檔案、跨日期共用同一套代號。"
              "分批餵文件俾 AI 嘅話，一定要用同一個專案名。",
     )
+    _profiles = sorted(PROFILE_MODELS)
+    _default_profile = Settings.load().profile
     profile = st.selectbox(
-        "NER profile", sorted(PROFILE_MODELS),
+        "NER profile", _profiles, key="profile",
+        index=_profiles.index(_default_profile) if _default_profile in _profiles else 0,
         help="light = zh_core_web_md（快）｜accurate = zh_core_web_trf（準，需 torch）",
     )
 
@@ -191,7 +195,11 @@ with tab_mask:
         for item in uploaded:
             src = _save_upload(item)
             with st.spinner(f"處理 {item.name} …"):
-                result = masker.mask_file(src)
+                try:
+                    result = masker.mask_file(src)
+                except Exception as exc:  # 一個壞檔唔可以拖死成批
+                    st.error(f"**{item.name}** — 處理失敗：{failure_reason(exc)}")
+                    continue
             results.append((item.name, result))
 
         for name, result in results:

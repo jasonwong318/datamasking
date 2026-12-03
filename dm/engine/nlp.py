@@ -67,8 +67,16 @@ def build_nlp_configuration(model_name: str, language: str = "zh") -> dict[str, 
 
 @lru_cache(maxsize=4)
 def create_nlp_engine(model_name: str, language: str = "zh") -> NlpEngine:
-    """建立（並快取）Presidio NlpEngine。載入 trf 要幾秒，所以快取。"""
+    """建立（並快取）Presidio NlpEngine。載入 trf 要幾秒，所以快取。
+
+    模型冇裝就即刻報錯：Presidio 自己會靜靜 ``spacy download``
+    （成 GB、要上網），違反「本機執行」原則。
+    """
+    import spacy.util
+
     try:
+        if not spacy.util.is_package(model_name):
+            raise OSError(f"未安裝 {model_name}")
         return NlpEngineProvider(
             nlp_configuration=build_nlp_configuration(model_name, language)
         ).create_engine()

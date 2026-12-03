@@ -18,12 +18,12 @@ from __future__ import annotations
 
 import argparse
 import sys
-import zipfile
 from pathlib import Path
 from typing import Optional
 
 from dm import __version__
 from dm.config import PROFILE_MODELS, RecognizerConfig, Settings
+from dm.errors import failure_reason
 from dm.io.base import SUPPORTED_SUFFIXES
 from dm.offline import assert_offline_ready, harden
 
@@ -181,25 +181,6 @@ def _vault_path(settings: Settings, project: str) -> Path:
 
 
 # ---------------------------------------------------------------------------
-_UNREADABLE = "檔案有密碼保護或已損壞"
-
-
-def _failure_reason(exc: Exception) -> str:
-    """Office 檔開唔到（加密檔其實唔係 zip）就講人話。"""
-    unreadable: tuple = (zipfile.BadZipFile, KeyError)
-    try:
-        from docx.opc.exceptions import PackageNotFoundError as DocxMissing
-        from openpyxl.utils.exceptions import InvalidFileException
-        from pptx.exc import PackageNotFoundError as PptxMissing
-
-        unreadable += (DocxMissing, PptxMissing, InvalidFileException)
-    except ImportError:  # pragma: no cover - 冇裝 Office 套件
-        pass
-    if isinstance(exc, unreadable):
-        return _UNREADABLE
-    return f"{type(exc).__name__}: {exc}".replace("\n", " ")[:300]
-
-
 def cmd_mask(args: argparse.Namespace) -> int:
     from dm.ai_brief import write_ai_brief
     from dm.export.model import ExportOptions
@@ -236,7 +217,7 @@ def cmd_mask(args: argparse.Namespace) -> int:
         try:
             result = masker.mask_file(path, rel_dir=rel_dir)
         except Exception as exc:  # noqa: BLE001 - 一個檔出錯唔好拖死成批
-            say(f"  ❌ {path.name} — 處理失敗：{_failure_reason(exc)}")
+            say(f"  ❌ {path.name} — 處理失敗：{failure_reason(exc)}")
             errored = True
             continue
         results.append((result, result.verify))

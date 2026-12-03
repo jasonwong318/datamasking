@@ -14,6 +14,18 @@ class TestOfflineHardening:
         違反「本地執行、唔連任何外部 API」嘅要求。"""
         assert assert_offline_ready() == []
 
+    def test_missing_spacy_model_is_not_downloaded(self, monkeypatch):
+        """Presidio 搵唔到模型會自動 pip install（成 GB、要上網）——要擋住。"""
+        import spacy.cli
+
+        from dm.engine.nlp import create_nlp_engine
+
+        calls = []
+        monkeypatch.setattr(spacy.cli, "download", lambda *a, **k: calls.append(a))
+        with pytest.raises(RuntimeError, match="bootstrap"):
+            create_nlp_engine("zz_not_installed_model")
+        assert calls == []
+
     def test_tldextract_uses_bundled_snapshot(self):
         import tldextract
 
