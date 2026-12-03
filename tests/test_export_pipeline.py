@@ -149,3 +149,19 @@ def test_verify_zip_unexpected_part_and_raw_scan(ai_masker, vault, tmp_path):
     locs = {(leak.term, leak.locator) for leak in report.leaks}
     assert ("<unexpected part>", "zip:b.bin") in locs
     assert ("陳大文", "zip:a.xml") in locs
+
+
+def test_verify_crash_removes_unverified_output(ai_masker, monkeypatch, tmp_path):
+    """驗證本身出錯 = 輸出未經驗證，唔可以留喺輸出目錄俾人誤用。"""
+    import dm.verify
+
+    def boom(*_a, **_k):
+        raise RuntimeError("readback failed")
+
+    monkeypatch.setattr(dm.verify, "verify_output", boom)
+    src = tmp_path / "a.txt"
+    src.write_text("訪談陳大文。", encoding="utf-8")
+    with pytest.raises(RuntimeError):
+        ai_masker.mask_file(src)
+    out_dir = ai_masker.settings.output_dir
+    assert not list(Path(out_dir).glob("*_masked*"))

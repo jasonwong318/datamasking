@@ -256,15 +256,23 @@ class Masker:
         if self.policy.post_mask_verify:
             from dm.verify import verify_output
 
-            report = verify_output(
-                out,
-                self.settings,
-                self.recognizer_config,
-                self.vault,
-                readback=getattr(handler, "readback", None),
-                allowed_parts=getattr(handler, "allowed_parts", None),
-                extra_names=self._name_parts(out),
-            )
+            try:
+                report = verify_output(
+                    out,
+                    self.settings,
+                    self.recognizer_config,
+                    self.vault,
+                    readback=getattr(handler, "readback", None),
+                    allowed_parts=getattr(handler, "allowed_parts", None),
+                    extra_names=self._name_parts(out),
+                )
+            except Exception:
+                # 驗證唔到 = 未經驗證，同揪到殘留一樣唔可以留低個輸出檔
+                try:
+                    out.unlink()
+                except OSError:
+                    pass
+                raise
             result.verify = report
             result.residual_warnings = list(report.residual_warnings)
             if report.leaks:

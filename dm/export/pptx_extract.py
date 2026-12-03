@@ -38,6 +38,8 @@ A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 DGM = "{http://schemas.openxmlformats.org/drawingml/2006/diagram}"
+MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+_SHAPE_TAGS = {P + "sp", P + "grpSp", P + "graphicFrame", P + "cxnSp", P + "pic"}
 _MEDIA_TAGS = {A + "videoFile", A + "audioFile", A + "quickTimeFile", A + "wavAudioFile", A + "audioCd"}
 
 
@@ -53,6 +55,26 @@ def _sort_key(shape):
 
 def _is_comment_rel(reltype: str) -> bool:
     return reltype.endswith("/comments")
+
+
+def _iter_shapes(shapes, dropped: Counter):
+    """逐個形狀，唔靠 python-pptx 自己嘅 iteration：
+
+    * ``p:contentPart``（墨跡）—— python-pptx 遇到會爆 AttributeError，成份檔做唔到
+    * ``mc:AlternateContent`` —— python-pptx 直接跳過（例如有公式嘅文字框），
+      呢度只攞 ``mc:Choice`` 嗰份，唔理 Fallback，避免重複
+    """
+    for elm in shapes._spTree.iterchildren():
+        if elm.tag == MC + "AlternateContent":
+            choice = elm.find(MC + "Choice")
+            members = list(choice) if choice is not None else []
+        else:
+            members = [elm]
+        for member in members:
+            if member.tag == P + "contentPart":
+                dropped[DROP_IMAGE] += 1   # 墨跡當圖片計
+            elif member.tag in _SHAPE_TAGS:
+                yield shapes._shape_factory(member)
 
 
 class _SlideExtractor:
@@ -72,7 +94,7 @@ class _SlideExtractor:
         self.blocks.append(Placeholder(f"[{label} {self.counters[kind]} 已移除]"))
 
     def shapes(self, shapes, title_id: Optional[int]) -> None:
-        for shape in sorted(shapes, key=_sort_key):
+        for shape in sorted(_iter_shapes(shapes, self.dropped), key=_sort_key):
             if title_id is not None and shape.shape_id == title_id:
                 continue
             self.shape(shape)

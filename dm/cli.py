@@ -288,9 +288,28 @@ def cmd_mask(args: argparse.Namespace) -> int:
     return EXIT_ERROR if errored else EXIT_OK
 
 
+def _read_stdin_text() -> str:
+    """讀 stdin，優先當 UTF-8。
+
+    Windows 管道 stdin 預設用系統編碼（cp950／cp936），但 AI 回覆存落嚟嘅檔
+    通常係 UTF-8（可能帶 BOM），照預設讀會變亂碼。所以讀原始 bytes 自己解：
+    UTF-8 解唔到先退返系統編碼。
+    """
+    import locale
+
+    buffer = getattr(sys.stdin, "buffer", None)
+    if buffer is None:  # 已經係文字流（例如測試用 StringIO）
+        return sys.stdin.read()
+    data = buffer.read()
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode(locale.getpreferredencoding(False), errors="replace")
+
+
 def _restore_stdin(restorer) -> int:
     """``restore --text``：stdin 入、stdout 出；未知代號警告去 stderr。"""
-    text = sys.stdin.read()
+    text = _read_stdin_text()
     restored_text, _restored, unknown = restorer.restore_text(text)
     try:
         sys.stdout.reconfigure(encoding="utf-8")

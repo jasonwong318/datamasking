@@ -99,3 +99,17 @@ def test_restore_requires_input_or_text():
 def test_restore_input_and_text_mutually_exclusive(tmp_path):
     with pytest.raises(SystemExit):
         main(["restore", "--project", "t", "--text", "-i", str(tmp_path)])
+
+
+def test_restore_text_reads_utf8_even_with_legacy_locale_stdin(tmp_path, monkeypatch, capsys):
+    """Windows 管道 stdin 預設用 cp950／cp936；AI 回覆檔通常係 UTF-8。"""
+    (tmp_path / "in").mkdir()
+    src = tmp_path / "in" / "a.txt"
+    src.write_text("陳大文負責。", encoding="utf-8")
+    assert main(["mask", "-i", str(src), *_common(tmp_path)]) == 0
+    capsys.readouterr()
+    raw = "﻿EMPLOYEE_001 跟進：「覆核」".encode("utf-8")
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(raw), encoding="cp950", errors="replace"))
+    assert main(["restore", "--text", *_common(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert out == "陳大文 跟進：「覆核」"
