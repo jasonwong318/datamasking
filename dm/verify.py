@@ -22,11 +22,14 @@
 
 from __future__ import annotations
 
+import html
 import re
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional, Sequence
+
+from lxml import etree
 
 from dm.config import RecognizerConfig, Settings
 from dm.engine.recognizers import build_term_regex, term_variants
@@ -117,11 +120,22 @@ def verify_output(
     known = _known_terms(recognizer_config, vault, settings)
     prefix_map = _significant_prefixes(known)
 
+    # 短數字（例如 NER 誤判做日期嘅「31」）喺正常內容到處都有，
+    # 攞嚟做硬失敗只會令成個檔出唔到 —— 降級做警告，按詞合併報告
+    weak_hits: dict[str, list] = {}
+
+    def _weak(term: str, locator: str) -> None:
+        hit = weak_hits.setdefault(term, [0, locator])
+        hit[0] += 1
+
     # --- 檔名 ---
     for name in extra_names:
-        for term, (pattern, _entity_type, _exact) in known.items():
+        for term, (pattern, _entity_type, exact) in known.items():
             if pattern.search(name):
-                report.leaks.append(Leak(term, "filename", name))
+                if _is_weak_term(term, exact):
+                    _weak(term, "filename")
+                else:
+                    report.leaks.append(Leak(term, "filename", name))
 
     # --- zip 結構白名單 + 原始內容掃描 ---
     if allowed_parts is not None:
@@ -139,6 +153,9 @@ def verify_output(
         for term, (pattern, _entity_type, exact) in known.items():
             match = pattern.search(text)
             if not match:
+                continue
+            if _is_weak_term(term, exact):
+                _weak(term, seg.locator)
                 continue
             # 保護區（Markdown code block）入面嘅命中：
             # 精準名單照當洩漏（真名寫喺 ``` 入面一樣會送去雲端 AI），
@@ -178,6 +195,13 @@ def verify_output(
                 f"（可能係已遮蔽嘅 {full!r} 嘅簡稱，建議加入 custom_recognizers.yaml）"
             )
 
+    for term, (count, locator) in weak_hits.items():
+        report.residual_warnings.append(
+            f"[短數字殘留] {term!r} 出現 {count} 處（例如 @ {locator}）"
+            f"——同 vault 入面一個已遮蔽嘅短數字相同，多數係巧合；"
+            f"如果真係敏感資料，請手動檢查"
+        )
+
     # 去重，保持順序
     report.residual_warnings = list(dict.fromkeys(report.residual_warnings))
     return report
@@ -189,17 +213,71 @@ def _verify_zip(
     known: dict[str, tuple[re.Pattern[str], str, bool]],
     report: VerifyReport,
 ) -> None:
+    strong = {
+        term: pattern
+        for term, (pattern, _entity_type, exact) in known.items()
+        if not _is_weak_term(term, exact)
+    }
     with zipfile.ZipFile(path) as zf:
         for name in zf.namelist():
             if not any(p.fullmatch(name) for p in allowed_parts):
                 report.leaks.append(Leak("<unexpected part>", f"zip:{name}", ""))
-            raw = zf.read(name).decode("utf-8", errors="ignore")
-            for term, (pattern, _entity_type, _exact) in known.items():
-                match = pattern.search(raw)
-                if match:
-                    report.leaks.append(
-                        Leak(term, f"zip:{name}", _context(raw, match.start(), match.end()))
-                    )
+            for text in _zip_part_texts(zf.read(name)):
+                for term, pattern in strong.items():
+                    match = pattern.search(text)
+                    if match:
+                        report.leaks.append(
+                            Leak(term, f"zip:{name}", _context(text, match.start(), match.end()))
+                        )
+
+
+# 會載住使用者內容嘅屬性（其餘屬性係 XML 標記，例如 r="V1"、val="11"）
+_CONTENT_ATTRS = {"formatCode", "tooltip", "display", "title", "descr"}
+_NAME_ELEMENTS = {"sheet", "definedName", "author"}
+_FORMAT_ESCAPE = re.compile(r"\\(.)")
+
+
+def _zip_part_texts(data: bytes) -> list[str]:
+    """抽出一個 zip part 入面「人睇得到」嘅文字。
+
+    用 XML parser 讀，所以 ``&#38515;`` 呢類字元參照會還原成真字；
+    只掃 text node 同載內容嘅屬性，唔會將 ``r="31"`` 呢類標記當成內容。
+    唔係 XML 嘅 part 就退返去解碼原文。
+    """
+    try:
+        root = etree.fromstring(data, parser=etree.XMLParser(resolve_entities=False))
+    except etree.XMLSyntaxError:
+        return [html.unescape(data.decode("utf-8", errors="ignore"))]
+    texts: list[str] = []
+    for el in root.iter():
+        if not isinstance(el.tag, str):
+            continue
+        if el.text and el.text.strip():
+            texts.append(el.text)
+        local = etree.QName(el).localname
+        for attr, value in el.attrib.items():
+            attr_local = etree.QName(attr).localname
+            if attr_local == "formatCode":
+                # 數字格式入面 \X 同 "..." 都係字面文字
+                texts.append(_FORMAT_ESCAPE.sub(r"\1", value).replace('"', ""))
+            elif attr_local in _CONTENT_ATTRS:
+                texts.append(value)
+            elif attr_local == "name" and local in _NAME_ELEMENTS:
+                texts.append(value)
+            elif attr_local == "Target" and el.get("TargetMode") == "External":
+                texts.append(value)
+    return texts
+
+
+def _is_weak_term(term: str, exact: bool) -> bool:
+    """vault 入面嘅短數字（少過 6 位）——硬失敗會誤殺正常內容。
+
+    公司字典（精準名單）入面嘅詞永遠唔算弱。
+    """
+    if exact:
+        return False
+    digits = re.sub(r"[\s.\-]", "", term)
+    return digits.isdigit() and len(digits) < 6
 
 
 def _known_terms(
