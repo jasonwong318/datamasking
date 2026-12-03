@@ -38,12 +38,13 @@ from dm.io.base import TextSegment, apply_replacements
 
 SENSITIVE_HEADER_RE = re.compile(
     r"電話|手機|手机|傳真|传真|Tel|Phone|Mobile|Fax|身份證|身份证|身分證|HKID|ID ?No"
-    r"|帳號|账号|帳戶|账户|戶口|Account|A/C|工號|工号|員工編號|员工编号|Staff ?No",
+    r"|帳號|账号|帳戶|账户|戶口|Account|A/C|工號|工号|員工編號|员工编号|Staff ?No"
+    r"|聯絡方式|联系方式|聯繫方式|Contact|WhatsApp|微信|WeChat",
     re.IGNORECASE,
 )
 
 _SHEET_BAD = re.compile(r"[\[\]:*?/\\]")
-_HEADER_ROWS = 5
+_HEADER_ROWS = 30   # 底稿表頭上面成日有幾行標題
 
 
 def safe_sheet_title(name: str, used: set, index: int) -> str:
@@ -209,16 +210,20 @@ class CleanXlsxHandler:
 
     # ------------------------------------------------------------------
     def _sensitive_columns(self, vws) -> set:
+        """頭 30 行內，有整數格嘅**正上面最近文字格**似敏感表頭，成欄就當敏感。
+
+        敏感欄嘅數字只係「交俾偵測器睇」，唔係強制遮——誤判嘅代價好細。
+        """
         cols = set()
-        headers: Dict[int, str] = {}
+        last_text: Dict[int, str] = {}
         top = vws.min_row
         for row in vws.iter_rows(min_row=top, max_row=top + _HEADER_ROWS - 1):
             for cell in row:
-                if cell.column not in headers and isinstance(cell.value, str) and cell.value.strip():
-                    headers[cell.column] = cell.value
-        for col, header in headers.items():
-            if SENSITIVE_HEADER_RE.search(header):
-                cols.add(col)
+                col, value = cell.column, cell.value
+                if isinstance(value, str) and value.strip():
+                    last_text[col] = value
+                elif _is_int_like(value) and SENSITIVE_HEADER_RE.search(last_text.get(col, "")):
+                    cols.add(col)
         return cols
 
     def _plan(self, vws, fws, state: str) -> _SheetPlan:

@@ -160,3 +160,42 @@ def test_text_shapes_are_counted(tmp_path):  # review I4
 
     h = CleanXlsxHandler(build_with_textbox(tmp_path / "t.xlsx"), ExportOptions())
     assert h.dropped[DROP_TEXT_SHAPE] == 1
+
+
+def test_sensitive_header_below_title_block(ai_masker, tmp_path):  # review I5
+    """底稿成日有幾行標題先到表頭——電話欄一樣要認得。"""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for i, line in enumerate(["供應商聯絡清單", "編製：審計部", "覆核：", "日期：", "版本：", "", "備註："], 1):
+        if line:
+            ws[f"A{i}"] = line
+    ws["A8"], ws["B8"], ws["C8"] = "供應商", "聯絡方式", "金額"
+    ws["A9"], ws["B9"], ws["C9"] = "甲", 91234567, 5000
+    ws["A10"], ws["B10"], ws["C10"] = "乙", 61234567, 7000
+    r = ai_masker.mask_file(_save(wb, tmp_path / "title.xlsx"))
+    assert r.ok, r.leaks
+    out = openpyxl.load_workbook(r.output).worksheets[0]
+    assert out["B9"].value != 91234567 and out["B10"].value != 61234567
+    assert out["C9"].value == 5000
+
+
+def _save(wb, path):
+    wb.save(str(path))
+    return path
+
+
+def test_sensitive_header_regex_contact_words():  # review I5
+    for h in ("聯絡方式", "联系方式", "Contact", "WhatsApp", "微信", "WeChat ID"):
+        assert SENSITIVE_HEADER_RE.search(h), h
+
+
+def test_sensitive_header_not_hidden_by_year_in_title(tmp_path):  # review I5
+    from dm.export.model import ExportOptions
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws["A1"], ws["B1"] = "年度", 2024
+    ws["A3"], ws["B3"] = "供應商", "聯絡電話"
+    ws["A4"], ws["B4"] = "甲", 91234567
+    h = CleanXlsxHandler(_save(wb, tmp_path / "y.xlsx"), ExportOptions())
+    assert any(s.locator.endswith("!B4") for s in h.segments())
