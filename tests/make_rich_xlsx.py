@@ -75,3 +75,56 @@ def build_only_hidden(dest: Path) -> Path:
             zout.writestr(item, data)
     shutil.move(str(tmp), str(dest))
     return dest
+
+
+_DRAWING = (
+    '<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"'
+    ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+    "{anchors}</xdr:wsDr>"
+)
+_ANCHOR = (
+    "<xdr:twoCellAnchor>"
+    "<xdr:from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>"
+    "<xdr:to><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>"
+    '<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="{id}" name="Shape {id}"/>'
+    '<xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr/>{body}</xdr:sp>'
+    "<xdr:clientData/></xdr:twoCellAnchor>"
+)
+
+
+def build_with_textbox(dest: Path) -> Path:
+    """一張表加一個有字嘅文字方塊 + 一個冇字嘅方塊（openpyxl 寫唔到，要改 XML）。"""
+    wb = openpyxl.Workbook()
+    wb.active["A1"] = "項目"
+    wb.save(str(dest))
+    anchors = _ANCHOR.format(
+        id=2, body="<xdr:txBody><a:bodyPr/><a:p><a:r><a:t>經手人：陳大文</a:t></a:r></a:p></xdr:txBody>"
+    ) + _ANCHOR.format(id=3, body="")
+    rels = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rIdDr1" Target="../drawings/drawing1.xml"'
+        ' Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing"/>'
+        "</Relationships>"
+    )
+    tmp = dest.with_suffix(".tmp.xlsx")
+    with zipfile.ZipFile(dest) as zin, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename == "xl/worksheets/sheet1.xml":
+                data = data.replace(
+                    b"</worksheet>",
+                    b'<drawing xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+                    b' r:id="rIdDr1"/></worksheet>',
+                )
+            elif item.filename == "[Content_Types].xml":
+                data = data.replace(
+                    b"</Types>",
+                    b'<Override PartName="/xl/drawings/drawing1.xml"'
+                    b' ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>',
+                )
+            zout.writestr(item, data)
+        zout.writestr("xl/drawings/drawing1.xml", _DRAWING.format(anchors=anchors))
+        zout.writestr("xl/worksheets/_rels/sheet1.xml.rels", rels)
+    shutil.move(str(tmp), str(dest))
+    return dest

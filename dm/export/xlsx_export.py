@@ -9,12 +9,14 @@
 from __future__ import annotations
 
 import re
+import zipfile
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
 
 import openpyxl
+from lxml import etree
 from openpyxl.comments import Comment
 
 from dm.export.model import (
@@ -27,6 +29,7 @@ from dm.export.model import (
     DROP_HYPERLINK,
     DROP_IMAGE,
     DROP_PIVOT,
+    DROP_TEXT_SHAPE,
     NOTE_HIDDEN_ROWCOL,
     ExportOptions,
     Field,
@@ -78,6 +81,28 @@ def count_unsupported(ws) -> Counter:
     if links:
         out[DROP_HYPERLINK] += links
     return out
+
+
+_XDR = "{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}"
+_A_T = "{http://schemas.openxmlformats.org/drawingml/2006/main}t"
+_DRAWING_PART = re.compile(r"xl/drawings/drawing\d+\.xml")
+
+
+def count_text_shapes(path: Path) -> int:
+    """openpyxl 讀檔時會靜靜丟走文字方塊／圖形——直接睇 zip 數有字嗰啲。"""
+    total = 0
+    try:
+        with zipfile.ZipFile(path) as zf:
+            for name in zf.namelist():
+                if not _DRAWING_PART.fullmatch(name):
+                    continue
+                root = etree.fromstring(zf.read(name))
+                for sp in root.iter(_XDR + "sp"):
+                    if any((t.text or "").strip() for t in sp.iter(_A_T)):
+                        total += 1
+    except (zipfile.BadZipFile, etree.XMLSyntaxError):
+        return total
+    return total
 
 
 def _hidden_rowcol(ws) -> int:
@@ -165,6 +190,9 @@ class CleanXlsxHandler:
         )
         if names:
             self.dropped[DROP_DEFINED_NAME] += names
+        shapes = count_text_shapes(self.path)
+        if shapes:
+            self.dropped[DROP_TEXT_SHAPE] += shapes
         for cs in getattr(formulas, "chartsheets", []):
             self.dropped[DROP_CHART] += max(1, len(getattr(cs, "_charts", []) or []))
 

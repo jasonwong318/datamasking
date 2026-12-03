@@ -152,3 +152,11 @@ def test_no_comments_drops_cell_comments(tmp_path):  # spec 6.4
     assert not any("#comment" in s.locator for s in h.segments())
     h.save(tmp_path / "o.xlsx")
     assert openpyxl.load_workbook(tmp_path / "o.xlsx").worksheets[0]["A4"].comment is None
+
+
+def test_text_shapes_are_counted(tmp_path):  # review I4
+    from dm.export.model import DROP_TEXT_SHAPE, ExportOptions
+    from tests.make_rich_xlsx import build_with_textbox
+
+    h = CleanXlsxHandler(build_with_textbox(tmp_path / "t.xlsx"), ExportOptions())
+    assert h.dropped[DROP_TEXT_SHAPE] == 1

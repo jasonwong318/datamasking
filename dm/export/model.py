@@ -33,6 +33,7 @@ DROP_DATA_VALIDATION = "資料驗證清單"
 DROP_PIVOT = "樞紐分析表"
 DROP_HYPERLINK = "超連結網址"
 DROP_DEFINED_NAME = "已定義名稱"
+DROP_TEXT_SHAPE = "有文字嘅圖形／文字方塊"
 NOTE_HIDDEN_ROWCOL = "隱藏行／列（已照輸出）"
 
 
