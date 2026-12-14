@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -165,3 +166,19 @@ class TestWindowsScriptEncoding:
     def test_ps1_has_utf8_bom(self, script):
         raw = (REPO / script).read_bytes()
         assert raw.isascii() or raw.startswith(b"\xef\xbb\xbf"), script
+
+    @pytest.mark.parametrize("script", sorted(p.name for p in REPO.glob("*.ps1")))
+    def test_ps1_never_redirects_native_stderr_in_powershell(self, script):
+        """Windows PowerShell 5.1 + ``$ErrorActionPreference = 'Stop'``：用 ``2>&1``／``*>``
+        重導向原生程式（py.exe、python.exe）嘅 stderr，每一行都會變成終止錯誤。
+        ``py -3.13 --version`` 喺冇 3.13 嘅機會寫 stderr，成個安裝就停咗。
+        重導向一律交俾 ``cmd /c "… 2>&1"`` 做。"""
+        bad = [
+            f"{n}: {line.strip()}"
+            for n, line in enumerate((REPO / script).read_text(encoding="utf-8-sig").splitlines(), 1)
+            if not line.lstrip().startswith("#")
+            and re.search(r"\*>|2>", line)
+            and "cmd /c" not in line
+            and "Write-Host" not in line
+        ]
+        assert bad == [], bad
