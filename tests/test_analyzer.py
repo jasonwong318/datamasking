@@ -1,6 +1,8 @@
 """偵測層：重疊消解、門檻分流、誤報過濾。"""
 
-from dm.engine.analyzer import Detection, resolve_overlaps
+import pytest
+
+from dm.engine.analyzer import Detection, looks_like_bad_ner_span, resolve_overlaps
 from dm.engine.recognizers import CUSTOM_TIER, NER_TIER
 
 
@@ -103,6 +105,27 @@ class TestDetection:
         # 但真嘅實體仍然要揪到
         assert {"李小明", "順昌精密"} <= {d.text for d in hits}
 
+    def test_company_with_limited_suffix_survives_filter(self, analyzer):
+        """「有限公司」個「有」唔係虛詞——之前成個公司名被掉，淨係遮到地名。"""
+        hits = analyzer.analyze("本協議由甲方星瀚科技有限公司與乙方北辰控股有限公司簽訂。")
+        assert {"星瀚科技有限公司", "北辰控股有限公司"} <= {d.text for d in hits}
+
+    def test_surname_tsang_not_filtered(self, analyzer):
+        """「曾」係常見姓氏，唔可以當虛詞（否則「曾志偉」會漏遮）。"""
+        hits = analyzer.analyze("曾志偉是本公司的董事。")
+        assert "曾志偉" in {d.text for d in hits}
+
+    def test_association_name_not_filtered(self, analyzer):
+        hits = analyzer.analyze("香港總商會發出通知。")
+        assert any("香港總商會" in d.text for d in hits)
+
+    def test_english_sentence_not_taken_as_person(self, analyzer):
+        """中文模型會將英文句子當人名，連金額一齊遮。"""
+        hits = analyzer.analyze(
+            "The first instalment of HKD 384,000 is due within 14 days."
+        )
+        assert not any("instalment" in d.text or "384" in d.text for d in hits)
+
     def test_amounts_not_masked_by_default(self, analyzer):
         """預設唔遮金額——遮咗個 AI 就做唔到分析性覆核。"""
         hits = analyzer.analyze("合計金額 HK$1,250,000")
@@ -135,3 +158,35 @@ class TestThresholdPolicy:
         low = [d for d in hits if d.score < analyzer.policy.confident]
         assert low
         assert all(analyzer.is_low_confidence(d) for d in low)
+
+
+class TestBadSpanFilter:
+    """NER 切錯詞過濾：只掉明顯唔係名嘅，唔可以誤殺真名。"""
+
+    @pytest.mark.parametrize("entity_type,text", [
+        ("PERSON", "張單係"),
+        ("ORGANIZATION", "順昌精密開嘅"),
+        ("PERSON", "李小明話"),
+        ("PERSON", "The first instalment of HKD 384,000"),
+        ("PERSON", "stored"),
+        ("PERSON", "Room 1203"),
+    ])
+    def test_rejects_junk(self, entity_type, text):
+        assert looks_like_bad_ner_span(entity_type, text)
+
+    @pytest.mark.parametrize("entity_type,text", [
+        ("PERSON", "曾志偉"),
+        ("PERSON", "解小明"),
+        ("ORGANIZATION", "星瀚科技有限公司"),
+        ("ORGANIZATION", "可口可樂"),
+        ("ORGANIZATION", "和記黃埔"),
+        ("ORGANIZATION", "會計師事務所"),
+        ("LOCATION", "成都"),
+        ("PERSON", "Keith Chow"),
+        ("ORGANIZATION", "Bank of China"),
+        ("ORGANIZATION", "3M"),
+        ("PERSON", "陳大文2"),
+        ("PERSON", "陳大文和李小明"),
+    ])
+    def test_keeps_real_names(self, entity_type, text):
+        assert not looks_like_bad_ner_span(entity_type, text)

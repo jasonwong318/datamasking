@@ -43,17 +43,33 @@ ENTITY_PRIORITY = [
 ]
 _PRIORITY_INDEX = {e: i for i, e in enumerate(ENTITY_PRIORITY)}
 
-# 中文虛詞／助詞。真實嘅中文人名或者公司名**唔會**包含呢啲字，
-# 所以一旦出現就幾乎肯定係 NER 切錯詞。
-#
+# NER 切錯詞過濾
+# ---------------------------------------------------------------------------
 # 實測個案：「李小明話呢張單係順昌精密開嘅」被切出「張單係」當成 PERSON
 #（「張」係常見姓氏，所以模型以為係人名）。呢個唔單止係誤報，
 # 仲會將原文語意搞到亂晒，令收到文件嘅 AI 讀唔明。
-_FUNCTION_WORDS = set("係嘅咗喺嗰呢啲哋乜嘢點解睇話講就都仲好而且但係"
-                      "的了是在着著和與与及或者因為因为所以如果雖然虽然"
-                      "不沒没有會会要可以應該应该曾經曾经已經已经")
+#
+# **只放永遠唔會出現喺人名／公司名入面嘅字詞。** 曾經放過「有」「曾」「會」
+# 「可」「和」「所」等單字，結果「XX科技有限公司」「曾志偉」「香港總商會」
+# 全部被當成切錯詞掉咗——成個公司名漏遮，淨係遮到入面嘅地名。
+# 寧願留低少少誤報，都唔可以誤殺真名（漏遮 = 外洩）。
+_FUNCTION_CHARS = set("係嘅咗喺嗰呢啲哋乜嘢睇話话講讲的了是着")
+_FUNCTION_PHRASES = (
+    "因為", "因为", "所以", "如果", "雖然", "虽然", "沒有", "没有", "可以",
+    "應該", "应该", "曾經", "曾经", "已經", "已经", "而且", "但係", "但是",
+    "點解", "点解", "或者", "還是", "还是", "就係", "就是", "唔係", "不是",
+    "不過", "不过",
+)
 
-# 呢啲類型先至需要做虛詞過濾（自訂字典嘅嘢從來唔過濾）
+# 英文名入面可以係細楷嘅連接詞（Bank of China、Ernst & Young、Van der Berg）
+_LOWERCASE_NAME_PARTS = {
+    "of", "and", "the", "de", "du", "da", "di", "del", "della", "dos", "das",
+    "van", "von", "der", "den", "la", "le", "bin", "binti", "al", "el", "y",
+}
+_LATIN_WORD = re.compile(r"[A-Za-z][A-Za-z'’\-]*")
+_CJK = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
+
+# 呢啲類型先至需要做過濾（自訂字典嘅嘢從來唔過濾）
 _FILTERED_NER_TYPES = {"PERSON", "ORGANIZATION", "LOCATION", "NRP"}
 
 
@@ -61,7 +77,22 @@ def looks_like_bad_ner_span(entity_type: str, text: str) -> bool:
     """判斷一個 NER 結果係咪明顯切錯詞。"""
     if entity_type not in _FILTERED_NER_TYPES:
         return False
-    return any(ch in _FUNCTION_WORDS for ch in text)
+    if any(ch in _FUNCTION_CHARS for ch in text):
+        return True
+    if any(p in text for p in _FUNCTION_PHRASES):
+        return True
+    if _CJK.search(text):
+        # 有中文字嘅唔用英文規則判斷：「陳大文 stored」掉咗會連陳大文一齊漏
+        return False
+    # 純英文：中文模型成日將英文句子當人名
+    #（「The first instalment of HKD 384,000」→ PERSON，連金額一齊遮）。
+    # 真名每個字都係大楷開頭，除咗 of／and 呢類連接詞。
+    for word in _LATIN_WORD.findall(text):
+        if word[0].islower() and word.lower() not in _LOWERCASE_NAME_PARTS:
+            return True
+    if entity_type == "PERSON" and any(ch.isdigit() for ch in text):
+        return True
+    return False
 
 
 @dataclass
