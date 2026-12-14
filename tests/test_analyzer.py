@@ -3,7 +3,7 @@
 import pytest
 
 from dm.engine.analyzer import Detection, looks_like_bad_ner_span, resolve_overlaps
-from dm.engine.recognizers import CUSTOM_TIER, NER_TIER
+from dm.engine.recognizers import CUSTOM_TIER, NER_TIER, RULE_TIER
 
 
 def _det(start, end, entity_type, score, tier=NER_TIER, text="x"):
@@ -190,3 +190,32 @@ class TestBadSpanFilter:
     ])
     def test_keeps_real_names(self, entity_type, text):
         assert not looks_like_bad_ner_span(entity_type, text)
+
+
+class TestBuiltinRulesIntegration:
+    def test_titled_english_name_found(self, analyzer):
+        hits = analyzer.analyze("The Company appoints Mr. Wong Chi Ming as project lead.")
+        found = {d.text: d for d in hits}
+        assert "Wong Chi Ming" in found
+        assert found["Wong Chi Ming"].entity_type == "PERSON"
+        assert found["Wong Chi Ming"].decision == "mask"
+
+    def test_rule_hits_are_their_own_tier(self, analyzer):
+        hits = analyzer.analyze("乙方北辰控股有限公司")
+        org = [d for d in hits if d.text == "北辰控股有限公司"]
+        assert org and org[0].tier == RULE_TIER and not org[0].is_custom
+
+    def test_dictionary_still_beats_rule(self, analyzer):
+        """公司字典有全名，就用字典嘅類型（VENDOR），唔係規則嘅 ORGANIZATION。"""
+        hits = analyzer.analyze("由鴻運電子有限公司供貨")
+        assert [(d.text, d.entity_type) for d in hits] == [("鴻運電子有限公司", "VENDOR")]
+
+    def test_rules_can_be_switched_off(self, settings, recognizers):
+        from dm.config import Settings
+        from dm.engine.analyzer import MaskingAnalyzer
+
+        local = Settings.load()
+        local.policy.builtin_rules = False
+        off = MaskingAnalyzer(local, recognizers)
+        hits = off.analyze("The Company appoints Mr. Wong Chi Ming as project lead.")
+        assert not any(d.recognizer == "builtin_rules" for d in hits)

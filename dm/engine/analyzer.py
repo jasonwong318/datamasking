@@ -8,9 +8,11 @@ from typing import Iterable
 
 from dm.config import RecognizerConfig, Settings
 from dm.engine.nlp import create_nlp_engine
+from dm.engine.builtin_rules import RULE_RECOGNIZER_NAME, BuiltinRuleRecognizer
 from dm.engine.recognizers import (
     CUSTOM_TIER,
     NER_TIER,
+    RULE_TIER,
     CustomRecognizerBundle,
     build_custom_recognizers,
     build_term_regex,
@@ -53,7 +55,7 @@ _PRIORITY_INDEX = {e: i for i, e in enumerate(ENTITY_PRIORITY)}
 # 「可」「和」「所」等單字，結果「XX科技有限公司」「曾志偉」「香港總商會」
 # 全部被當成切錯詞掉咗——成個公司名漏遮，淨係遮到入面嘅地名。
 # 寧願留低少少誤報，都唔可以誤殺真名（漏遮 = 外洩）。
-_FUNCTION_CHARS = set("係嘅咗喺嗰呢啲哋乜嘢睇話话講讲的了是着")
+_FUNCTION_CHARS = set("係嘅咗喺嗰呢啲哋乜嘢睇話话講讲的了是着者")  # 者：受訪者、使用者
 _FUNCTION_PHRASES = (
     "因為", "因为", "所以", "如果", "雖然", "虽然", "沒有", "没有", "可以",
     "應該", "应该", "曾經", "曾经", "已經", "已经", "而且", "但係", "但是",
@@ -147,6 +149,10 @@ class MaskingAnalyzer:
 
         for rec in self.custom.recognizers:
             self.engine.registry.add_recognizer(rec)
+        if self.policy.builtin_rules:
+            self.engine.registry.add_recognizer(
+                BuiltinRuleRecognizer(supported_language=settings.language)
+            )
 
         # 要偵測嘅 entity type = 內建 + 自訂（+ 金額，如果開咗）
         entities = list(settings.entities)
@@ -243,10 +249,15 @@ class MaskingAnalyzer:
             if normalize_key(surface) in self._never_mask:
                 continue
             rec_name = (r.recognition_metadata or {}).get("recognizer_name", "")
-            is_custom = self.custom.is_custom(rec_name)
-            # 自訂字典嘅嘢係公司已知事實，永遠唔過濾；
+            if self.custom.is_custom(rec_name):
+                tier = CUSTOM_TIER
+            elif rec_name == RULE_RECOGNIZER_NAME:
+                tier = RULE_TIER
+            else:
+                tier = NER_TIER
+            # 自訂字典同內建規則有自己嘅邊界處理，唔過濾；
             # NER 切錯詞（人名／公司名含虛詞）就掉咗佢
-            if not is_custom and looks_like_bad_ner_span(r.entity_type, surface):
+            if tier == NER_TIER and looks_like_bad_ner_span(r.entity_type, surface):
                 self.filtered_bad_spans += 1
                 continue
             candidates.append(
@@ -257,7 +268,7 @@ class MaskingAnalyzer:
                     score=float(r.score),
                     text=surface,
                     recognizer=rec_name,
-                    tier=CUSTOM_TIER if is_custom else NER_TIER,
+                    tier=tier,
                     exact_term=self.custom.is_exact_term(rec_name),
                 )
             )

@@ -407,7 +407,7 @@ with tab_vault:
                     "類型": e.entity_type,
                     "真實內容": e.canonical,
                     "其他寫法": " / ".join(e.surface_forms[1:]),
-                    "來源": "公司字典" if e.from_dictionary else "NER 模型",
+                    "來源": "公司字典" if e.from_dictionary else "自動偵測（模型／規則）",
                     "分數": round(e.max_score, 2),
                     "出現次數": e.hit_count,
                     "首次出現": f"{e.first_seen_file or ''} {e.first_seen_locator or ''}",

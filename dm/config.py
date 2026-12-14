@@ -27,6 +27,7 @@ class Policy:
     traditional_to_simplified: bool = True
     mask_amounts: bool = False
     mask_dates: bool = False
+    builtin_rules: bool = True         # 公司後綴、稱謂人名（dm/engine/builtin_rules.py）
     post_mask_verify: bool = True
 
     def __post_init__(self) -> None:
