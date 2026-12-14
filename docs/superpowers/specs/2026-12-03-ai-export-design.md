@@ -312,6 +312,17 @@ docx / xlsx / pptx 到暫存目錄再處理；搵唔到就報錯，提示用 Off
      （Flat／Unit／Room … Floor／F … Building／Centre／Tower … Road／Street … Kowloon／
      Hong Kong／N.T.）
    - 分數同具體 regex 由 builder 用 benchmark 調；驗收見第 7 節
+   **實作現況（2026-12-14，提前喺第一期之後做咗一部分）**：
+   - 已做：英文 NER（分流簡化咗：有中文字就跑中文模型，有兩個以上英文字母
+     就跑英文模型；英文模型冇裝會照跑並提示）；字典、規則、電話喺兩個語言都註冊
+   - 已做：公司後綴、稱謂人名（只用「先生／小姐／女士／太太／夫人」同英文
+     Mr／Ms／Dr 等——「經理／董事」第一個字成日都係姓，誤遮太多）、銀行戶口格式。
+     規則寫喺 `dm/engine/builtin_rules.py` 而唔係 YAML（邊界判斷要用程式），
+     開關係 `policy.builtin_rules`。中文左邊界**唔**用「和、向、致」——呢啲字
+     成日喺公司名入面（「和記」），改用「甲方／由／與／及」等加最後一個邊界詞切
+   - 未做：合同當事方欄位、地址、「以下簡稱」別名
+   - 用戶字典改喺 GUI「字典」分頁維護，寫入 `config/user_dictionary.yaml`
+     （gitignore、更新唔會覆蓋）
 3. **日期預設唔遮**：將 `DATE_TIME` 由預設 `entities` 移去類似 `amount_entities`
    嘅開關，加 `--mask-dates`。理由：合同同底稿分析好依賴日期（生效日、付款時序），
    日期本身好少可以識別到人。benchmark ground truth 要相應更新
