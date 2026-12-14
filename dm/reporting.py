@@ -10,11 +10,19 @@ import openpyxl
 from openpyxl.styles import Alignment, Font, PatternFill
 
 from dm.config import Settings
+from dm.engine.nlp import model_installed
 from dm.pipeline import MaskResult
 from dm.verify import VerifyReport
 
 LINE = "=" * 78
 
+
+
+def _english_status(settings: Settings) -> str:
+    if not settings.policy.english_ner:
+        return "關閉"
+    model = settings.en_model_name
+    return f"開啟（{model}）" if model_installed(model) else f"未安裝（{model}）"
 
 def _merged_variants(vault) -> list[tuple[str, list[str]]]:
     """搵出有多過一種原始寫法嘅實體。"""
@@ -51,6 +59,8 @@ def write_processing_log(
         "輸出模式         : "
         + ("AI 版本" if mode == "ai" else "原格式（--keep-format，唔建議上載俾 AI）"),
         f"NER profile      : {settings.profile}（{settings.model_name}）",
+        f"英文 NER         : {_english_status(settings)}",
+        f"內建規則         : {'開啟' if settings.policy.builtin_rules else '關閉'}",
         f"門檻             : mask_floor={settings.policy.mask_floor} "
         f"confident={settings.policy.confident} "
         f"policy={settings.policy.low_score_policy}",

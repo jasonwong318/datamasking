@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Optional
 
 from dm import __version__
-from dm.config import PROFILE_MODELS, RecognizerConfig, Settings
+from dm.config import PROFILE_EN_MODELS, PROFILE_MODELS, RecognizerConfig, Settings
 from dm.errors import failure_reason
 from dm.io.base import SUPPORTED_SUFFIXES
 from dm.offline import assert_offline_ready, harden
@@ -215,6 +215,8 @@ def cmd_mask(args: argparse.Namespace) -> int:
             include_comments=not args.no_comments,
         ),
     )
+    for notice in masker.analyzer.notices:
+        say(f"⚠ {notice}")
 
     results = []
     failed = False
@@ -395,7 +397,8 @@ def _check_python_version() -> list[str]:
     return []
 
 
-def _check_model(profile: str, model: str) -> list[str]:
+def _check_model(profile: str, model: str, sample: str = "本次审计由陈大文主任负责",
+                 optional: bool = False) -> list[str]:
     """檢查一個模型：係咪真係冇裝、定係裝咗但載入失敗。
 
     之前呢度用 `try: __import__(model) except ImportError:` 一概報「未安裝」，
@@ -409,14 +412,15 @@ def _check_model(profile: str, model: str) -> list[str]:
     import importlib.util
 
     if importlib.util.find_spec(model) is None:
-        print(f"模型 {profile:<10}: · {model} 未安裝")
+        print(f"模型 {profile:<10}: · {model} 未安裝"
+              + ("（可選：英文內容會只靠規則同字典）" if optional else ""))
         return []
 
     try:
         import spacy
 
         nlp = spacy.load(model)
-        doc = nlp("本次审计由陈大文主任负责")
+        doc = nlp(sample)
         names = [e.text for e in doc.ents]
         print(
             f"模型 {profile:<10}: ✓ {model} 已安裝並載入成功"
@@ -452,6 +456,10 @@ def cmd_selfcheck(args: argparse.Namespace) -> int:
     print()
     for profile, model in PROFILE_MODELS.items():
         problems += _check_model(profile, model)
+    for profile, model in PROFILE_EN_MODELS.items():
+        problems += _check_model(f"{profile}-en", model,
+                                 sample="The audit was led by Peter Wong of Acme Ltd.",
+                                 optional=True)
 
     print()
     try:

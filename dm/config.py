@@ -18,6 +18,12 @@ PROFILE_MODELS = {
     "accurate": "zh_core_web_trf",
 }
 
+# profile → 英文 spaCy 模型名（英文段落用；未安裝就退回只用中文模型 + 規則）
+PROFILE_EN_MODELS = {
+    "light": "en_core_web_md",
+    "accurate": "en_core_web_trf",
+}
+
 
 @dataclass
 class Policy:
@@ -28,6 +34,7 @@ class Policy:
     mask_amounts: bool = False
     mask_dates: bool = False
     builtin_rules: bool = True         # 公司後綴、稱謂人名（dm/engine/builtin_rules.py）
+    english_ner: bool = True           # 英文段落用英文模型（未安裝會自動略過）
     post_mask_verify: bool = True
 
     def __post_init__(self) -> None:
@@ -61,6 +68,11 @@ class Settings:
                 f"未知 profile {self.profile!r}，可選：{list(PROFILE_MODELS)}"
             )
         return PROFILE_MODELS[self.profile]
+
+    @property
+    def en_model_name(self) -> str:
+        self.model_name  # 同一個 profile 檢查
+        return PROFILE_EN_MODELS[self.profile]
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> "Settings":

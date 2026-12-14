@@ -151,3 +151,31 @@ def test_mask_dates_flag(tmp_path):
     text = out.read_text(encoding="utf-8")
     assert "2025年3月12日" not in text and "DATE_TIME_" in text
     assert "日期脫敏         : 開啟" in _log(tmp_path)
+
+
+def test_missing_english_model_is_reported(tmp_path, capsys, monkeypatch):
+    import dm.config
+
+    monkeypatch.setitem(dm.config.PROFILE_EN_MODELS, "light", "zz_not_installed_en")
+    (tmp_path / "in").mkdir()
+    src = build_rich(tmp_path / "in" / "r.docx")
+    assert main(["mask", "-i", str(src), *_common(tmp_path)]) == 0
+    assert "未安裝英文模型 zz_not_installed_en" in capsys.readouterr().out
+    assert "英文 NER         : 未安裝（zz_not_installed_en）" in _log(tmp_path)
+
+
+def test_english_model_status_in_log(tmp_path):
+    import spacy.util
+
+    if not spacy.util.is_package("en_core_web_md"):
+        pytest.skip("en_core_web_md 未安裝")
+    (tmp_path / "in").mkdir()
+    src = build_rich(tmp_path / "in" / "r.docx")
+    assert main(["mask", "-i", str(src), *_common(tmp_path)]) == 0
+    assert "英文 NER         : 開啟（en_core_web_md）" in _log(tmp_path)
+
+
+def test_selfcheck_lists_english_models(capsys):
+    main(["selfcheck"])
+    out = capsys.readouterr().out
+    assert "en_core_web_md" in out

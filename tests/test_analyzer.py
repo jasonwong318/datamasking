@@ -228,3 +228,70 @@ class TestBuiltinRulesIntegration:
         off = MaskingAnalyzer(local, recognizers)
         hits = off.analyze("The Company appoints Mr. Wong Chi Ming as project lead.")
         assert not any(d.recognizer == "builtin_rules" for d in hits)
+
+
+
+
+def _has_english_model():
+    import spacy.util
+
+    return spacy.util.is_package("en_core_web_md")
+
+
+needs_english = pytest.mark.skipif(
+    not _has_english_model(), reason="en_core_web_md 未安裝"
+)
+
+
+@needs_english
+class TestEnglishNer:
+    def test_english_model_active(self, analyzer):
+        assert "en" in analyzer.languages
+        assert analyzer.notices == []
+
+    def test_english_company_without_suffix(self, analyzer):
+        hits = analyzer.analyze(
+            "Payments shall be made to account 012-345-678901 at Harbour Bank."
+        )
+        assert "Harbour Bank" in {d.text for d in hits}
+
+    def test_currency_codes_not_masked(self, analyzer):
+        hits = analyzer.analyze("Northstar shall pay HKD 1,280,000 and USD 50,000.")
+        assert not any(d.text in {"HKD", "USD"} or "1,280" in d.text for d in hits)
+
+    def test_dictionary_works_on_english_segment(self, analyzer):
+        """字典要喺兩個語言都註冊，否則純英文段落嘅字典會靜靜失效。"""
+        hits = analyzer.analyze("Payment approved by Keith Chow on Monday.")
+        assert ("Keith Chow", "EMPLOYEE") in {(d.text, d.entity_type) for d in hits}
+
+    def test_local_phone_in_english_segment(self, analyzer):
+        hits = analyzer.analyze("Please call 9123 4567 for details.")
+        assert any(d.text == "9123 4567" for d in hits)
+
+    def test_rules_work_on_english_segment(self, analyzer):
+        hits = analyzer.analyze("Contact Ms. Lam for the documents.")
+        assert ("Lam", "PERSON") in {(d.text, d.entity_type) for d in hits}
+
+    def test_mixed_segment_keeps_chinese_names(self, analyzer):
+        hits = analyzer.analyze("陳大文 will meet Peter Wong of Harbour Bank 於下週一。")
+        texts = {d.text for d in hits}
+        assert {"陳大文", "Peter Wong"} <= texts
+        # 英文模型唔識中文：佢嘅結果唔可以包含中文字
+        assert not any(
+            d.recognizer == "SpacyRecognizer" and "will" in d.text for d in hits
+        )
+
+
+class TestEnglishModelMissing:
+    def test_falls_back_with_notice(self, monkeypatch, recognizers):
+        import dm.config
+        from dm.config import Settings
+        from dm.engine.analyzer import MaskingAnalyzer
+
+        monkeypatch.setitem(dm.config.PROFILE_EN_MODELS, "light", "zz_not_installed_en")
+        local = Settings.load()
+        a = MaskingAnalyzer(local, recognizers)
+        assert a.languages == ["zh"]
+        assert a.notices and "zz_not_installed_en" in a.notices[0]
+        hits = a.analyze("The Company appoints Mr. Wong Chi Ming as project lead.")
+        assert "Wong Chi Ming" in {d.text for d in hits}   # 規則照做

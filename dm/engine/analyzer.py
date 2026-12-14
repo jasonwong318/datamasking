@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 from dm.config import RecognizerConfig, Settings
-from dm.engine.nlp import create_nlp_engine
+from dm.engine.nlp import create_nlp_engine, model_install_command, model_installed
 from dm.engine.builtin_rules import RULE_RECOGNIZER_NAME, BuiltinRuleRecognizer
 from dm.engine.recognizers import (
     CUSTOM_TIER,
@@ -69,6 +69,13 @@ _LOWERCASE_NAME_PARTS = {
     "van", "von", "der", "den", "la", "le", "bin", "binti", "al", "el", "y",
 }
 _LATIN_WORD = re.compile(r"[A-Za-z][A-Za-z'’\-]*")
+_LATIN_WORD_2 = re.compile(r"[A-Za-z]{2,}")
+# 英文模型成日將貨幣代碼當機構名（「HKD 1,280,000」→ ORGANIZATION），
+# 遮咗就睇唔到幣種
+_NOT_NAMES = {
+    "HKD", "USD", "RMB", "CNY", "EUR", "GBP", "JPY", "SGD", "AUD", "CAD", "CHF",
+    "MOP", "TWD", "NTD", "KRW", "INR", "MYR", "THB", "NZD", "HK$", "US$", "RM",
+}
 _CJK = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
 
 # 呢啲類型先至需要做過濾（自訂字典嘅嘢從來唔過濾）
@@ -86,6 +93,8 @@ def looks_like_bad_ner_span(entity_type: str, text: str) -> bool:
     if _CJK.search(text):
         # 有中文字嘅唔用英文規則判斷：「陳大文 stored」掉咗會連陳大文一齊漏
         return False
+    if any(tok.strip(".,;:()") in _NOT_NAMES for tok in text.split()):
+        return True   # 「HKD」「HKD 1,280,000」都唔係名
     # 純英文：中文模型成日將英文句子當人名
     #（「The first instalment of HKD 384,000」→ PERSON，連金額一齊遮）。
     # 真名每個字都係大楷開頭，除咗 of／and 呢類連接詞。
@@ -131,28 +140,53 @@ class MaskingAnalyzer:
         self.settings = settings
         self.policy = settings.policy
 
-        self.custom: CustomRecognizerBundle = build_custom_recognizers(
-            recognizer_config.term_lists,
-            recognizer_config.patterns,
-            recognizer_config.amount_patterns,
-            language=settings.language,
-            include_amounts=self.policy.mask_amounts,
-        )
+        # 使用者要知道嘅狀況（例如英文模型未安裝），CLI／GUI 會顯示
+        self.notices: list[str] = []
 
-        nlp_engine = create_nlp_engine(settings.model_name, settings.language)
+        # 語言：主語言（中文）+ 英文模型（有裝先用；冇裝就退回中文模型 + 規則）
+        self.languages = [settings.language]
+        extra_models: tuple[tuple[str, str], ...] = ()
+        if self.policy.english_ner and settings.language != "en":
+            en_model = settings.en_model_name
+            if model_installed(en_model):
+                self.languages.append("en")
+                extra_models = (("en", en_model),)
+            else:
+                self.notices.append(
+                    f"未安裝英文模型 {en_model}：英文內容只靠內建規則同公司字典，"
+                    f"可能漏遮英文人名／公司名。安裝方法：{model_install_command(en_model)}"
+                )
+
+        # Presidio 嘅 recognizer 係按語言註冊嘅：字典同 regex 要每個語言都加，
+        # 否則純英文段落（只跑英文模型）嘅字典會靜靜失效
+        bundles = [
+            build_custom_recognizers(
+                recognizer_config.term_lists,
+                recognizer_config.patterns,
+                recognizer_config.amount_patterns,
+                language=lang,
+                include_amounts=self.policy.mask_amounts,
+            )
+            for lang in self.languages
+        ]
+        self.custom: CustomRecognizerBundle = bundles[0]
+
+        nlp_engine = create_nlp_engine(settings.model_name, settings.language, extra_models)
         self.engine = AnalyzerEngine(
             nlp_engine=nlp_engine,
-            supported_languages=[settings.language],
+            supported_languages=list(self.languages),
             default_score_threshold=0.0,   # 門檻由我哋自己嘅 policy 控制
         )
         self._install_regional_phone_recognizer()
 
-        for rec in self.custom.recognizers:
-            self.engine.registry.add_recognizer(rec)
+        for bundle in bundles:
+            for rec in bundle.recognizers:
+                self.engine.registry.add_recognizer(rec)
         if self.policy.builtin_rules:
-            self.engine.registry.add_recognizer(
-                BuiltinRuleRecognizer(supported_language=settings.language)
-            )
+            for lang in self.languages:
+                self.engine.registry.add_recognizer(
+                    BuiltinRuleRecognizer(supported_language=lang)
+                )
 
         # 要偵測嘅 entity type = 內建 + 自訂（+ 金額，如果開咗）
         entities = list(settings.entities)
@@ -191,14 +225,15 @@ class MaskingAnalyzer:
         registry.recognizers = [
             r for r in registry.recognizers if not isinstance(r, PhoneRecognizer)
         ]
-        registry.add_recognizer(
-            PhoneRecognizer(
-                supported_language=self.settings.language,
-                supported_regions=PHONE_REGIONS,
-                context=["電話", "电话", "手機", "手机", "聯絡", "联络", "傳真",
-                         "传真", "phone", "mobile", "tel", "contact"],
+        for lang in self.languages:
+            registry.add_recognizer(
+                PhoneRecognizer(
+                    supported_language=lang,
+                    supported_regions=PHONE_REGIONS,
+                    context=["電話", "电话", "手機", "手机", "聯絡", "联络", "傳真",
+                             "传真", "phone", "mobile", "tel", "contact"],
+                )
             )
-        )
 
         # Presidio 唔會自動將 CreditCardRecognizer 註冊去中文，
         # 但報銷單、差旅費審計成日會見到卡號，所以明確加返。
@@ -235,10 +270,23 @@ class MaskingAnalyzer:
             if norm.aligned:
                 probe = norm.text
 
-        # 2) 跑 Presidio
-        raw: list[RecognizerResult] = self.engine.analyze(
-            text=probe, language=self.settings.language, entities=self.entities
-        )
+        # 2) 跑 Presidio：按內容揀語言
+        #    有中文 → 中文模型；有英文字 → 英文模型；兩樣都有 → 兩個都跑
+        #    （重疊交俾 resolve_overlaps 消解）。冇英文模型就全部跑中文。
+        has_cjk = bool(_CJK.search(text))
+        run_en = "en" in self.languages and bool(_LATIN_WORD_2.search(text))
+        raw: list[RecognizerResult] = []
+        if has_cjk or not run_en:
+            raw += self.engine.analyze(
+                text=probe, language=self.settings.language, entities=self.entities
+            )
+        if run_en:
+            for r in self.engine.analyze(text=text, language="en", entities=self.entities):
+                rec_name = (r.recognition_metadata or {}).get("recognizer_name", "")
+                # 英文模型唔識中文：佢喺中文字上面嘅結果係亂估
+                if rec_name == "SpacyRecognizer" and _CJK.search(text[r.start:r.end]):
+                    continue
+                raw.append(r)
 
         # 3) RecognizerResult → Detection（text 一律取**原文**切片）
         candidates: list[Detection] = []

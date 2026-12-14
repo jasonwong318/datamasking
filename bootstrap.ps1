@@ -39,6 +39,8 @@ $SupportedVersions = @('3.13', '3.12', '3.11', '3.10', '3.9')
 $ModelVersion = '3.8.0'
 $ModelName = if ($Preset -eq 'accurate') { 'zh_core_web_trf' } else { 'zh_core_web_md' }
 $ModelUrl = "https://github.com/explosion/spacy-models/releases/download/$ModelName-$ModelVersion/$ModelName-$ModelVersion-py3-none-any.whl"
+$EnModelName = if ($Preset -eq 'accurate') { 'en_core_web_trf' } else { 'en_core_web_md' }
+$EnModelUrl = "https://github.com/explosion/spacy-models/releases/download/$EnModelName-$ModelVersion/$EnModelName-$ModelVersion-py3-none-any.whl"
 
 function Write-Step { param([string]$Text) Write-Host "`n$Text" -ForegroundColor Cyan }
 function Write-Problem { param([string]$Text) Write-Host $Text -ForegroundColor Red }
@@ -213,6 +215,20 @@ if ($LASTEXITCODE -eq 0) {
         Write-Host '  3. 再跑自我檢查：'
         Write-Host "     $venvPython -m dm selfcheck" -ForegroundColor Cyan
         exit 1
+    }
+}
+
+# 英文 NER 模型：可選。下載失敗唔停，只係英文人名／公司名靠規則同字典
+Write-Host "      英文 NER 模型 $EnModelName（英文段落用；可選）"
+& $venvPython -c "import importlib.util,sys; sys.exit(0 if importlib.util.find_spec('$EnModelName') else 1)"
+if ($LASTEXITCODE -eq 0) {
+    Write-Host '      已安裝，略過'
+} else {
+    & $venvPython -m pip install $EnModelUrl
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host '      英文模型下載失敗（唔影響中文）。之後可以用瀏覽器下載再安裝：' -ForegroundColor Yellow
+        Write-Host "     $EnModelUrl" -ForegroundColor Cyan
+        Write-Host "     $venvPython -m pip install ""`$HOME\Downloads\$EnModelName-$ModelVersion-py3-none-any.whl""" -ForegroundColor Cyan
     }
 }
 

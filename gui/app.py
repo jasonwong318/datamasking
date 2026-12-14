@@ -123,7 +123,8 @@ with st.sidebar:
     profile = st.selectbox(
         "NER profile", _profiles, key="profile",
         index=_profiles.index(_default_profile) if _default_profile in _profiles else 0,
-        help="light = zh_core_web_md（快）｜accurate = zh_core_web_trf（準，需 torch）",
+        help="light = zh_core_web_md + en_core_web_md（快）｜"
+             "accurate = zh_core_web_trf + en_core_web_trf（準，需 torch）",
     )
 
     st.subheader("信心分數門檻")
@@ -196,6 +197,8 @@ with tab_mask:
             project, output_dir, vault_dir, keep_format,
             include_hidden, include_comments,
         )
+        for notice in masker.analyzer.notices:
+            st.warning(notice)
         results = []
         for item in uploaded:
             src = _save_upload(item)
