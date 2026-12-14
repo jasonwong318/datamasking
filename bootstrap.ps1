@@ -65,29 +65,42 @@ Write-Host "      OK  $(Get-Location)"
 # ---------------------------------------------------------------------------
 Write-Step '[2/5] 尋找支援嘅 Python 版本'
 
+# Windows PowerShell 5.1 嘅陷阱：$ErrorActionPreference = 'Stop' 之下，用 2>&1、*>
+# 重導向原生程式（py.exe、python.exe）嘅 stderr，每一行都會變成終止錯誤
+# （NativeCommandError）。例如 `py -3.13 --version` 喺冇裝 3.13 嘅機會向 stderr
+# 寫「No suitable Python runtime found」，成個 script 即刻停——根本未試到
+# 已經裝咗嘅 3.12。所以探測一律交俾 cmd.exe 做重導向，PowerShell 只見到
+# stdout 同 exit code。
+function Get-PythonVersion {
+    # 回傳 "3.12" 之類；指令唔存在、出錯或者唔係真 Python 就回傳 $null
+    #（Microsoft Store 嘅 python 捷徑會印「Python was not found」，唔會誤認）
+    param([string]$Command)
+    $out = cmd /c "$Command --version 2>&1"
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $m = [regex]::Match(($out -join ' '), 'Python\s+(\d+)\.(\d+)')
+    if (-not $m.Success) { return $null }
+    return "$($m.Groups[1].Value).$($m.Groups[2].Value)"
+}
+
 $pyLauncher = Get-Command py -ErrorAction SilentlyContinue
 $useLauncherVersion = $null
 $usePathPython = $false
+$pathVersion = $null
 
 if ($pyLauncher) {
     foreach ($version in $SupportedVersions) {
-        & py "-$version" --version *> $null
-        if ($LASTEXITCODE -eq 0) { $useLauncherVersion = $version; break }
+        if ((Get-PythonVersion "py -$version") -eq $version) {
+            $useLauncherVersion = $version
+            break
+        }
     }
 }
 
-if (-not $useLauncherVersion) {
+if (-not $useLauncherVersion -and (Get-Command python -ErrorAction SilentlyContinue)) {
     # 退回 PATH 上嘅 python，但要驗證版本
-    if (Get-Command python -ErrorAction SilentlyContinue) {
-        $raw = (& python --version 2>&1) -replace '^Python\s+', ''
-        $parts = $raw.Split('.')
-        if ($parts.Count -ge 2) {
-            $major = [int]$parts[0]
-            $minor = [int]$parts[1]
-            if ($major -eq 3 -and $minor -ge 9 -and $minor -le 13) {
-                $usePathPython = $true
-            }
-        }
+    $pathVersion = Get-PythonVersion 'python'
+    if ($pathVersion -and ($SupportedVersions -contains $pathVersion)) {
+        $usePathPython = $true
     }
 }
 
@@ -109,7 +122,7 @@ if (-not $useLauncherVersion -and -not $usePathPython) {
 }
 
 if ($usePathPython) {
-    $targetVersion = (((& python --version 2>&1) -replace '^Python\s+', '').Split('.')[0, 1]) -join '.'
+    $targetVersion = $pathVersion
 } else {
     $targetVersion = $useLauncherVersion
 }
