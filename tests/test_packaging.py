@@ -154,3 +154,14 @@ class TestDeliverableFiles:
                 f"{path} 應該被 .gitignore 排除但冇——"
                 f"mapping table 入 git 等於洩漏再識別鑰匙"
             )
+
+
+class TestWindowsScriptEncoding:
+    """Windows PowerShell 5.1 讀冇 BOM 嘅 .ps1 會用系統編碼（繁中 Windows = cp950），
+    入面啲中文會將個 script 讀到爛晒，報「缺少 '}'」之類嘅語法錯誤。
+    所以有非 ASCII 字元嘅 .ps1 一定要存做 UTF-8 with BOM。"""
+
+    @pytest.mark.parametrize("script", sorted(p.name for p in REPO.glob("*.ps1")))
+    def test_ps1_has_utf8_bom(self, script):
+        raw = (REPO / script).read_bytes()
+        assert raw.isascii() or raw.startswith(b"\xef\xbb\xbf"), script

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     脫敏工具安裝（Windows / PowerShell）。
 
