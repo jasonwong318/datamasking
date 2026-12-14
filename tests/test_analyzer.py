@@ -126,6 +126,15 @@ class TestDetection:
         )
         assert not any("instalment" in d.text or "384" in d.text for d in hits)
 
+    @pytest.mark.parametrize("text,account", [
+        ("款項請匯入戶口 012-345-678901", "012-345-678901"),          # 3-3-6
+        ("中國銀行（香港）戶口 012-875-0-012345", "012-875-0-012345"),  # 3-3-1-6
+        ("滙豐銀行帳戶 123-456789-001", "123-456789-001"),              # 3-6-3
+    ])
+    def test_hk_bank_account_formats(self, analyzer, text, account):
+        hits = analyzer.analyze(text)
+        assert (account, "BANK_ACCOUNT") in {(d.text, d.entity_type) for d in hits}
+
     def test_amounts_not_masked_by_default(self, analyzer):
         """預設唔遮金額——遮咗個 AI 就做唔到分析性覆核。"""
         hits = analyzer.analyze("合計金額 HK$1,250,000")
