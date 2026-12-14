@@ -7,10 +7,12 @@ from dataclasses import dataclass
 from typing import Iterable
 
 from dm.config import RecognizerConfig, Settings
-from dm.engine.nlp import create_nlp_engine
+from dm.engine.nlp import create_nlp_engine, model_install_command, model_installed
+from dm.engine.builtin_rules import RULE_RECOGNIZER_NAME, BuiltinRuleRecognizer
 from dm.engine.recognizers import (
     CUSTOM_TIER,
     NER_TIER,
+    RULE_TIER,
     CustomRecognizerBundle,
     build_custom_recognizers,
     build_term_regex,
@@ -43,17 +45,40 @@ ENTITY_PRIORITY = [
 ]
 _PRIORITY_INDEX = {e: i for i, e in enumerate(ENTITY_PRIORITY)}
 
-# 中文虛詞／助詞。真實嘅中文人名或者公司名**唔會**包含呢啲字，
-# 所以一旦出現就幾乎肯定係 NER 切錯詞。
-#
+# NER 切錯詞過濾
+# ---------------------------------------------------------------------------
 # 實測個案：「李小明話呢張單係順昌精密開嘅」被切出「張單係」當成 PERSON
 #（「張」係常見姓氏，所以模型以為係人名）。呢個唔單止係誤報，
 # 仲會將原文語意搞到亂晒，令收到文件嘅 AI 讀唔明。
-_FUNCTION_WORDS = set("係嘅咗喺嗰呢啲哋乜嘢點解睇話講就都仲好而且但係"
-                      "的了是在着著和與与及或者因為因为所以如果雖然虽然"
-                      "不沒没有會会要可以應該应该曾經曾经已經已经")
+#
+# **只放永遠唔會出現喺人名／公司名入面嘅字詞。** 曾經放過「有」「曾」「會」
+# 「可」「和」「所」等單字，結果「XX科技有限公司」「曾志偉」「香港總商會」
+# 全部被當成切錯詞掉咗——成個公司名漏遮，淨係遮到入面嘅地名。
+# 寧願留低少少誤報，都唔可以誤殺真名（漏遮 = 外洩）。
+_FUNCTION_CHARS = set("係嘅咗喺嗰呢啲哋乜嘢睇話话講讲的了是着者")  # 者：受訪者、使用者
+_FUNCTION_PHRASES = (
+    "因為", "因为", "所以", "如果", "雖然", "虽然", "沒有", "没有", "可以",
+    "應該", "应该", "曾經", "曾经", "已經", "已经", "而且", "但係", "但是",
+    "點解", "点解", "或者", "還是", "还是", "就係", "就是", "唔係", "不是",
+    "不過", "不过",
+)
 
-# 呢啲類型先至需要做虛詞過濾（自訂字典嘅嘢從來唔過濾）
+# 英文名入面可以係細楷嘅連接詞（Bank of China、Ernst & Young、Van der Berg）
+_LOWERCASE_NAME_PARTS = {
+    "of", "and", "the", "de", "du", "da", "di", "del", "della", "dos", "das",
+    "van", "von", "der", "den", "la", "le", "bin", "binti", "al", "el", "y",
+}
+_LATIN_WORD = re.compile(r"[A-Za-z][A-Za-z'’\-]*")
+_LATIN_WORD_2 = re.compile(r"[A-Za-z]{2,}")
+# 英文模型成日將貨幣代碼當機構名（「HKD 1,280,000」→ ORGANIZATION），
+# 遮咗就睇唔到幣種
+_NOT_NAMES = {
+    "HKD", "USD", "RMB", "CNY", "EUR", "GBP", "JPY", "SGD", "AUD", "CAD", "CHF",
+    "MOP", "TWD", "NTD", "KRW", "INR", "MYR", "THB", "NZD", "HK$", "US$", "RM",
+}
+_CJK = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
+
+# 呢啲類型先至需要做過濾（自訂字典嘅嘢從來唔過濾）
 _FILTERED_NER_TYPES = {"PERSON", "ORGANIZATION", "LOCATION", "NRP"}
 
 
@@ -61,7 +86,24 @@ def looks_like_bad_ner_span(entity_type: str, text: str) -> bool:
     """判斷一個 NER 結果係咪明顯切錯詞。"""
     if entity_type not in _FILTERED_NER_TYPES:
         return False
-    return any(ch in _FUNCTION_WORDS for ch in text)
+    if any(ch in _FUNCTION_CHARS for ch in text):
+        return True
+    if any(p in text for p in _FUNCTION_PHRASES):
+        return True
+    if _CJK.search(text):
+        # 有中文字嘅唔用英文規則判斷：「陳大文 stored」掉咗會連陳大文一齊漏
+        return False
+    if any(tok.strip(".,;:()") in _NOT_NAMES for tok in text.split()):
+        return True   # 「HKD」「HKD 1,280,000」都唔係名
+    # 純英文：中文模型成日將英文句子當人名
+    #（「The first instalment of HKD 384,000」→ PERSON，連金額一齊遮）。
+    # 真名每個字都係大楷開頭，除咗 of／and 呢類連接詞。
+    for word in _LATIN_WORD.findall(text):
+        if word[0].islower() and word.lower() not in _LOWERCASE_NAME_PARTS:
+            return True
+    if entity_type == "PERSON" and any(ch.isdigit() for ch in text):
+        return True
+    return False
 
 
 @dataclass
@@ -98,24 +140,53 @@ class MaskingAnalyzer:
         self.settings = settings
         self.policy = settings.policy
 
-        self.custom: CustomRecognizerBundle = build_custom_recognizers(
-            recognizer_config.term_lists,
-            recognizer_config.patterns,
-            recognizer_config.amount_patterns,
-            language=settings.language,
-            include_amounts=self.policy.mask_amounts,
-        )
+        # 使用者要知道嘅狀況（例如英文模型未安裝），CLI／GUI 會顯示
+        self.notices: list[str] = []
 
-        nlp_engine = create_nlp_engine(settings.model_name, settings.language)
+        # 語言：主語言（中文）+ 英文模型（有裝先用；冇裝就退回中文模型 + 規則）
+        self.languages = [settings.language]
+        extra_models: tuple[tuple[str, str], ...] = ()
+        if self.policy.english_ner and settings.language != "en":
+            en_model = settings.en_model_name
+            if model_installed(en_model):
+                self.languages.append("en")
+                extra_models = (("en", en_model),)
+            else:
+                self.notices.append(
+                    f"未安裝英文模型 {en_model}：英文內容只靠內建規則同公司字典，"
+                    f"可能漏遮英文人名／公司名。安裝方法：{model_install_command(en_model)}"
+                )
+
+        # Presidio 嘅 recognizer 係按語言註冊嘅：字典同 regex 要每個語言都加，
+        # 否則純英文段落（只跑英文模型）嘅字典會靜靜失效
+        bundles = [
+            build_custom_recognizers(
+                recognizer_config.term_lists,
+                recognizer_config.patterns,
+                recognizer_config.amount_patterns,
+                language=lang,
+                include_amounts=self.policy.mask_amounts,
+            )
+            for lang in self.languages
+        ]
+        self.custom: CustomRecognizerBundle = bundles[0]
+
+        nlp_engine = create_nlp_engine(settings.model_name, settings.language, extra_models)
         self.engine = AnalyzerEngine(
             nlp_engine=nlp_engine,
-            supported_languages=[settings.language],
+            supported_languages=list(self.languages),
             default_score_threshold=0.0,   # 門檻由我哋自己嘅 policy 控制
         )
         self._install_regional_phone_recognizer()
 
-        for rec in self.custom.recognizers:
-            self.engine.registry.add_recognizer(rec)
+        for bundle in bundles:
+            for rec in bundle.recognizers:
+                self.engine.registry.add_recognizer(rec)
+        if self.policy.builtin_rules:
+            for lang in self.languages:
+                self.engine.registry.add_recognizer(
+                    BuiltinRuleRecognizer(supported_language=lang)
+                )
 
         # 要偵測嘅 entity type = 內建 + 自訂（+ 金額，如果開咗）
         entities = list(settings.entities)
@@ -154,14 +225,15 @@ class MaskingAnalyzer:
         registry.recognizers = [
             r for r in registry.recognizers if not isinstance(r, PhoneRecognizer)
         ]
-        registry.add_recognizer(
-            PhoneRecognizer(
-                supported_language=self.settings.language,
-                supported_regions=PHONE_REGIONS,
-                context=["電話", "电话", "手機", "手机", "聯絡", "联络", "傳真",
-                         "传真", "phone", "mobile", "tel", "contact"],
+        for lang in self.languages:
+            registry.add_recognizer(
+                PhoneRecognizer(
+                    supported_language=lang,
+                    supported_regions=PHONE_REGIONS,
+                    context=["電話", "电话", "手機", "手机", "聯絡", "联络", "傳真",
+                             "传真", "phone", "mobile", "tel", "contact"],
+                )
             )
-        )
 
         # Presidio 唔會自動將 CreditCardRecognizer 註冊去中文，
         # 但報銷單、差旅費審計成日會見到卡號，所以明確加返。
@@ -198,10 +270,23 @@ class MaskingAnalyzer:
             if norm.aligned:
                 probe = norm.text
 
-        # 2) 跑 Presidio
-        raw: list[RecognizerResult] = self.engine.analyze(
-            text=probe, language=self.settings.language, entities=self.entities
-        )
+        # 2) 跑 Presidio：按內容揀語言
+        #    有中文 → 中文模型；有英文字 → 英文模型；兩樣都有 → 兩個都跑
+        #    （重疊交俾 resolve_overlaps 消解）。冇英文模型就全部跑中文。
+        has_cjk = bool(_CJK.search(text))
+        run_en = "en" in self.languages and bool(_LATIN_WORD_2.search(text))
+        raw: list[RecognizerResult] = []
+        if has_cjk or not run_en:
+            raw += self.engine.analyze(
+                text=probe, language=self.settings.language, entities=self.entities
+            )
+        if run_en:
+            for r in self.engine.analyze(text=text, language="en", entities=self.entities):
+                rec_name = (r.recognition_metadata or {}).get("recognizer_name", "")
+                # 英文模型唔識中文：佢喺中文字上面嘅結果係亂估
+                if rec_name == "SpacyRecognizer" and _CJK.search(text[r.start:r.end]):
+                    continue
+                raw.append(r)
 
         # 3) RecognizerResult → Detection（text 一律取**原文**切片）
         candidates: list[Detection] = []
@@ -212,10 +297,15 @@ class MaskingAnalyzer:
             if normalize_key(surface) in self._never_mask:
                 continue
             rec_name = (r.recognition_metadata or {}).get("recognizer_name", "")
-            is_custom = self.custom.is_custom(rec_name)
-            # 自訂字典嘅嘢係公司已知事實，永遠唔過濾；
+            if self.custom.is_custom(rec_name):
+                tier = CUSTOM_TIER
+            elif rec_name == RULE_RECOGNIZER_NAME:
+                tier = RULE_TIER
+            else:
+                tier = NER_TIER
+            # 自訂字典同內建規則有自己嘅邊界處理，唔過濾；
             # NER 切錯詞（人名／公司名含虛詞）就掉咗佢
-            if not is_custom and looks_like_bad_ner_span(r.entity_type, surface):
+            if tier == NER_TIER and looks_like_bad_ner_span(r.entity_type, surface):
                 self.filtered_bad_spans += 1
                 continue
             candidates.append(
@@ -226,7 +316,7 @@ class MaskingAnalyzer:
                     score=float(r.score),
                     text=surface,
                     recognizer=rec_name,
-                    tier=CUSTOM_TIER if is_custom else NER_TIER,
+                    tier=tier,
                     exact_term=self.custom.is_exact_term(rec_name),
                 )
             )

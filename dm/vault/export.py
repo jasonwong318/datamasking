@@ -69,7 +69,7 @@ def export_mapping_table(
             entry.entity_type,
             entry.canonical,
             " / ".join(others),
-            "公司字典" if entry.from_dictionary else "NER 模型",
+            "公司字典" if entry.from_dictionary else "自動偵測（模型／規則）",
             round(entry.max_score, 3),
             entry.first_seen_file or "",
             entry.first_seen_locator or "",

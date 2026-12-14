@@ -47,6 +47,11 @@ policy:
   #       開咗會將條款同金額拆到亂晒。確實需要先開（或者用 --mask-dates）。
   mask_dates: false
 
+  # 內建規則：用「有限公司／Ltd／Holdings」等後綴認公司全名，
+  # 用「先生／女士／Mr.／Ms.」等稱謂認人名（見 dm/engine/builtin_rules.py）。
+  # 補 NER 漏咗嘅全名；遮到嘅會用返 ORGANIZATION／PERSON 代號。
+  builtin_rules: true
+
   # 脫敏完成後重新讀取輸出檔回掃驗證（強烈建議開啟）
   post_mask_verify: true
 

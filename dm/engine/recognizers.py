@@ -29,8 +29,9 @@ from presidio_analyzer import Pattern, PatternRecognizer
 
 from dm.engine.zh_normalize import to_simplified
 
-# 自訂 recognizer 嘅優先級。重疊消解時永遠贏 NER（tier 50）。
+# 自訂 recognizer 嘅優先級。重疊消解時（長度相同）字典 > 內建規則 > NER。
 CUSTOM_TIER = 100
+RULE_TIER = 75     # dm/engine/builtin_rules.py：後綴／稱謂錨定，唔係公司已知事實
 NER_TIER = 50
 
 _ASCII_WORD = re.compile(r"[A-Za-z0-9_]")

@@ -20,12 +20,13 @@ VENV="${VENV:-.venv}"
 SPACY_MODELS_BASE="https://github.com/explosion/spacy-models/releases/download"
 
 case "$PROFILE" in
-  light)    MODEL="zh_core_web_md"  ;;
-  accurate) MODEL="zh_core_web_trf" ;;
+  light)    MODEL="zh_core_web_md";  EN_MODEL="en_core_web_md"  ;;
+  accurate) MODEL="zh_core_web_trf"; EN_MODEL="en_core_web_trf" ;;
   *) echo "未知 profile：$PROFILE（可選 light / accurate）" >&2; exit 1 ;;
 esac
 MODEL_VERSION="3.8.0"
 MODEL_URL="${SPACY_MODELS_BASE}/${MODEL}-${MODEL_VERSION}/${MODEL}-${MODEL_VERSION}-py3-none-any.whl"
+EN_MODEL_URL="${SPACY_MODELS_BASE}/${EN_MODEL}-${MODEL_VERSION}/${EN_MODEL}-${MODEL_VERSION}-py3-none-any.whl"
 
 echo "=== 脫敏工具安裝（profile: ${PROFILE}）==="
 echo
@@ -122,6 +123,16 @@ else
     echo "           $PY -m dm selfcheck" >&2
     exit 1
   fi
+fi
+
+echo "      英文 NER 模型 ${EN_MODEL}（英文段落用；可選）"
+if "$PY" -c "import ${EN_MODEL}" 2>/dev/null; then
+  echo "      已安裝，略過"
+elif ! "$PIP" install "$EN_MODEL_URL"; then
+  # 英文模型係可選：冇佢工具照用，只係英文人名／公司名靠規則同字典
+  echo "      ⚠ 英文模型下載失敗（唔影響中文）。之後可以用瀏覽器下載再安裝：" >&2
+  echo "           ${EN_MODEL_URL}" >&2
+  echo "           $PIP install ~/Downloads/${EN_MODEL}-${MODEL_VERSION}-py3-none-any.whl" >&2
 fi
 
 echo "[4/5] 自我檢查"

@@ -53,10 +53,14 @@ LABELS_TO_IGNORE = [
 ]
 
 
-def build_nlp_configuration(model_name: str, language: str = "zh") -> dict[str, Any]:
+def build_nlp_configuration(
+    model_name: str, language: str = "zh", extra_models: tuple[tuple[str, str], ...] = ()
+) -> dict[str, Any]:
+    models = [{"lang_code": language, "model_name": model_name}]
+    models += [{"lang_code": lang, "model_name": name} for lang, name in extra_models]
     return {
         "nlp_engine_name": "spacy",
-        "models": [{"lang_code": language, "model_name": model_name}],
+        "models": models,
         "ner_model_configuration": {
             "model_to_presidio_entity_mapping": dict(MODEL_TO_PRESIDIO_ENTITY),
             "low_score_entity_names": [],
@@ -65,26 +69,41 @@ def build_nlp_configuration(model_name: str, language: str = "zh") -> dict[str, 
     }
 
 
+def model_installed(model_name: str) -> bool:
+    import spacy.util
+
+    return bool(spacy.util.is_package(model_name))
+
+
+def model_install_command(model_name: str) -> str:
+    return (
+        "pip install https://github.com/explosion/spacy-models/releases/"
+        f"download/{model_name}-3.8.0/{model_name}-3.8.0-py3-none-any.whl"
+    )
+
+
 @lru_cache(maxsize=4)
-def create_nlp_engine(model_name: str, language: str = "zh") -> NlpEngine:
+def create_nlp_engine(
+    model_name: str, language: str = "zh", extra_models: tuple[tuple[str, str], ...] = ()
+) -> NlpEngine:
     """建立（並快取）Presidio NlpEngine。載入 trf 要幾秒，所以快取。
+
+    ``extra_models`` 係額外語言嘅 ``(lang_code, model_name)``，例如英文模型。
 
     模型冇裝就即刻報錯：Presidio 自己會靜靜 ``spacy download``
     （成 GB、要上網），違反「本機執行」原則。
     """
-    import spacy.util
-
     try:
-        if not spacy.util.is_package(model_name):
-            raise OSError(f"未安裝 {model_name}")
+        for name in [model_name] + [m for _, m in extra_models]:
+            if not model_installed(name):
+                raise OSError(f"未安裝 {name}")
         return NlpEngineProvider(
-            nlp_configuration=build_nlp_configuration(model_name, language)
+            nlp_configuration=build_nlp_configuration(model_name, language, extra_models)
         ).create_engine()
     except OSError as exc:
         raise RuntimeError(
             f"載入唔到 spaCy 模型 {model_name!r}。\n"
             f"請先執行 ./bootstrap.sh，或手動安裝：\n"
-            f"  pip install https://github.com/explosion/spacy-models/releases/"
-            f"download/{model_name}-3.8.0/{model_name}-3.8.0-py3-none-any.whl\n"
+            f"  {model_install_command(model_name)}\n"
             f"原始錯誤：{exc}"
         ) from exc

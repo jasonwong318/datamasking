@@ -132,7 +132,8 @@ Windows 用戶建議用 `dm.cmd` 簡寫：
 | | `light` | `accurate` |
 |---|---|---|
 | 模型 | `zh_core_web_md` | `zh_core_web_trf`（transformer） |
-| 安裝體積 | 約 100MB | 約 2GB（需要 torch） |
+| 英文模型（可選） | `en_core_web_md`（下載約 34MB） | `en_core_web_trf` |
+| 安裝體積 | 約 150MB | 約 2.5GB（需要 torch） |
 | 載入時間 | 即時 | 約 6 秒 |
 | **有齊公司字典時嘅召回率** | **100%** | **100%** |
 | 字典未收錄嘅實體（NER-only） | 26.2% | **34.4%** |
@@ -143,6 +144,14 @@ Windows 用戶建議用 `dm.cmd` 簡寫：
 
 切換 profile：改 `config/settings.yaml` 嘅 `profile:`，或者用 `--profile accurate`。
 
+**英文模型**：段落有英文字就會用英文模型（中英夾雜就兩個都跑）。佢係可選嘅——
+冇裝工具照用，只係英文人名／公司名靠內建規則同字典，執行時會出提示。
+`bootstrap` 會自動安裝；舊版用戶手動補裝：
+
+```bash
+.venv/bin/python -m pip install https://github.com/explosion/spacy-models/releases/download/en_core_web_md-3.8.0/en_core_web_md-3.8.0-py3-none-any.whl
+```
+
 ### 2.5 離線／受限網絡環境
 
 工具本身執行時零外連，但**安裝**需要落載套件同模型。喺有網絡嘅機器上：
@@ -151,6 +160,8 @@ Windows 用戶建議用 `dm.cmd` 簡寫：
 pip download -r requirements-light.txt -d wheels/
 curl -LO https://github.com/explosion/spacy-models/releases/download/\
 zh_core_web_md-3.8.0/zh_core_web_md-3.8.0-py3-none-any.whl
+curl -LO https://github.com/explosion/spacy-models/releases/download/\
+en_core_web_md-3.8.0/en_core_web_md-3.8.0-py3-none-any.whl
 ```
 
 將 `wheels/` 同個 `.whl` 搬去離線機，然後：
@@ -158,6 +169,7 @@ zh_core_web_md-3.8.0/zh_core_web_md-3.8.0-py3-none-any.whl
 ```bash
 pip install --no-index --find-links wheels/ -r requirements-light.txt
 pip install zh_core_web_md-3.8.0-py3-none-any.whl
+pip install en_core_web_md-3.8.0-py3-none-any.whl
 ```
 
 ### 2.6 確認安裝正確
@@ -166,7 +178,31 @@ pip install zh_core_web_md-3.8.0-py3-none-any.whl
 .venv/bin/python -m dm selfcheck
 ```
 
-應該見到離線加固正常、模型已安裝、pyzipper 同 OpenCC 可用。
+應該見到離線加固正常、模型已安裝（英文模型 `light-en` 一行）、pyzipper 同 OpenCC 可用。
+
+### 2.7 由舊版更新
+
+1. 停咗介面（PowerShell 撳 `Ctrl+C`）
+2. 下載新版 ZIP，將入面嘅檔案**覆蓋**落原本個資料夾。以下幾樣**唔好刪、唔好覆蓋**：
+   - `vault\`（代號對照，刪咗就還原唔到）
+   - `config\user_dictionary.yaml`（你喺「字典」分頁加嘅名）
+   - `.venv\`（已安裝嘅套件同模型）
+   - 如果你改過 `config\settings.yaml` 或 `config\custom_recognizers.yaml`，覆蓋前先備份，
+     之後將你加嘅內容抄返入新檔（建議以後改用「字典」分頁，就唔使再抄）
+3. 補裝新版需要嘅套件同英文模型（Windows）：
+
+```bash
+.\.venv\Scripts\python.exe -m pip install -r requirements-light.txt -r requirements-gui.txt
+```
+
+```bash
+.\.venv\Scripts\python.exe -m pip install https://github.com/explosion/spacy-models/releases/download/en_core_web_md-3.8.0/en_core_web_md-3.8.0-py3-none-any.whl
+```
+
+   公司網絡擋 GitHub 下載嘅話，用瀏覽器開條網址下載個 `.whl`，再
+   `pip install` 下載咗嘅檔案（同 2.5）。
+
+4. 跑 `selfcheck`（2.6），再重新啟動介面
 
 ---
 
@@ -263,10 +299,14 @@ pip install -r requirements-gui.txt
 streamlit run gui/app.py --server.address 127.0.0.1 --server.headless true
 ```
 
-介面有三個分頁：**脫敏**（上載 → 處理 → 睇統計、覆核清單同「AI 睇唔到嘅內容」
+介面有四個分頁：**脫敏**（上載 → 處理 → 睇統計、覆核清單同「AI 睇唔到嘅內容」
 → 下載 → 複製「俾 AI 嘅使用說明」）、**還原**（貼上 AI 回覆即時還原，或者上載檔案）、
-**Vault**（睇專案已記錄嘅實體）。側欄可以揀「保留原格式」、「包括隱藏內容」、
-「輸出批註」。
+**Vault**（睇專案已記錄嘅實體）、**字典**（管理公司字典同「唔使遮」清單，見第 4 節）。
+側欄可以揀「保留原格式」、「包括隱藏內容」、「輸出批註」。
+
+`.streamlit/config.toml` 已經：關閉 Streamlit 預設嘅使用統計（否則瀏覽器會連去
+`data.streamlit.io`）、固定只聽 `127.0.0.1`、隱藏「Deploy」按鈕。要喺 repo 根目錄
+啟動先會讀到呢個設定。
 
 **mapping table 刻意冇下載按鈕** —— 佢係再識別嘅鑰匙，唔應該可以喺瀏覽器
 順手㩒一下就落咗去 Downloads 資料夾（然後好可能同已脫敏文件一齊寄出）。
@@ -279,7 +319,20 @@ streamlit run gui/app.py --server.address 127.0.0.1 --server.headless true
 
 ## 4. 維護公司字典（最重要嗰part）
 
-`config/custom_recognizers.yaml` 係你日常維護嘅主檔。
+**建議用介面嘅「字典」分頁**：每行貼一個名、揀類型（例如 `VENDOR`、`EMPLOYEE`，
+或者自己開 `BOSS`，代號就會係 `BOSS_001`），按「儲存字典」，下一次脫敏即時生效，
+唔使重新啟動。同一頁可以管理「唔使遮」清單。
+
+介面寫入 `config/user_dictionary.yaml`：
+
+- **更新工具唔會覆蓋佢**（`custom_recognizers.yaml` 跟工具一齊發佈，會被覆蓋）
+- **入面係真實名稱**，已經喺 `.gitignore` 排除；唔好上傳、唔好寄出
+- 同一個詞如果 `custom_recognizers.yaml` 都有，以呢度嘅類型為準
+- 儲存前會檢查：類型名要大楷英文；單一個字唔收（會遮晒所有同樣嘅字）；
+  一個詞唔可以屬於兩個類型，亦唔可以同時喺「要遮」同「唔使遮」
+
+`config/custom_recognizers.yaml` 仍然有效（入面係示範假資料同 regex 規則），
+適合寫 regex 嘅進階用法，見 4.2。
 
 ### 4.1 點解呢個最重要
 
@@ -326,6 +379,22 @@ patterns:
         regex: '(?<![A-Za-z0-9])(?:EMP|BVX|HR)[-_]?[0-9]{4,6}(?![A-Za-z0-9])'
         score: 0.85
 ```
+
+### 4.2a 內建規則（唔使維護）
+
+字典以外，工具有一組內建規則補 NER 嘅漏（`dm/engine/builtin_rules.py`）：
+
+- **公司全名**：以「有限公司／股份有限公司／集團／事務所」或者「Ltd／Limited／
+  Holdings／Inc／Corp／LLP／Co., Ltd」等後綴做錨點。中文名會喺「甲方／乙方／由／與／
+  及」等字之後切開，所以「本協議由甲方星瀚科技有限公司」只會遮公司名；
+  「本集團」「律師事務所」「the Company」「the Group」呢類泛稱唔會遮
+- **有稱謂嘅人名**：「陳美玲女士」「黃志明先生」只遮名、留低稱謂；
+  「Mr. Wong Chi Ming」「Ms. 陳美玲」「Dr Smith」同樣處理。
+  「經理／律師／董事」唔當稱謂——「高級經理」「董事會」第一個字都係姓氏
+- **銀行戶口**：3-6-3、3-3-6、3-3-1-6 等香港常見格式
+
+規則遮到嘅會用 `ORGANIZATION_###`／`PERSON_###` 代號，同 NER 一致。
+要關閉：`settings.yaml` 嘅 `policy.builtin_rules: false`。
 
 ### 4.3 寫 regex 嘅注意事項
 
@@ -421,7 +490,7 @@ score ≥ 0.60          →  靜靜遮
 
 | 類型 | 意思 | 你應該做咩 |
 |---|---|---|
-| 低分偵測 | 分數喺 0.35–0.60 之間，已遮但唔肯定啱唔啱 | 確認係敏感 → 加入 `custom_recognizers.yaml`（下次用高分精準配對）<br>確認唔敏感 → 加入 `settings.yaml` 嘅 `never_mask` |
+| 低分偵測 | 分數喺 0.35–0.60 之間，已遮但唔肯定啱唔啱 | 確認係敏感 → 喺「字典」分頁加入（下次用高分精準配對）<br>確認唔敏感 → 喺「字典」分頁加入「唔使遮」 |
 | 殘留警告 | 後掃驗證發現輸出檔仲有可疑嘢 | 檢查係咪漏咗脫敏 |
 
 ### `never_mask` 係你嘅釋放閥
@@ -432,7 +501,7 @@ score ≥ 0.60          →  靜靜遮
 - 「聯絡」「電話」→ PERSON（繁體文本下）
 
 0.85 高過 `confident` 門檻，所以會**直接遮蔽而唔會入覆核清單**。
-見到呢類詞就加落 `settings.yaml` 嘅 `never_mask`（已預載一批常見詞）。
+見到呢類詞就喺「字典」分頁加入「唔使遮」（`settings.yaml` 嘅 `never_mask` 已預載一批常見詞）。
 
 ⚠ 加落去嘅詞會**永遠唔遮**，所以唔好加可能同時係人名嘅字。
 
@@ -505,6 +574,8 @@ python -m dm mask --input x.docx --project P
 - Presidio 嘅 `EmailRecognizer` 會經 `tldextract` 去 publicsuffix.org 落載
   public suffix list → 已改為只用套件自帶 snapshot
 - transformer 模型可能去撞 HuggingFace Hub → 已強制 `HF_HUB_OFFLINE=1`
+- Streamlit 介面預設由瀏覽器傳使用統計去 `data.streamlit.io` → 已喺
+  `.streamlit/config.toml` 關閉（要喺 repo 根目錄啟動）
 
 驗證：`python -m dm selfcheck`
 
@@ -670,6 +741,14 @@ tier 決定。
 
 → 兩重處理：中文虛詞過濾（真實姓名唔會含「係」「嘅」「話」等字）+
 `never_mask` allow list。
+
+⚠ 過濾表**只可以放永遠唔會喺名入面出現嘅字**。曾經放咗「有」「曾」「會」「可」
+「和」「所」等單字，結果「XX科技有限公司」（有）、「曾志偉」（曾）、「香港總商會」
+（會）全部被當成切錯詞掉咗——公司全名漏遮、淨係遮到入面嘅地名。
+
+英文方面：中文模型會將英文句子當人名（「The first instalment of HKD 384,000」→
+PERSON，連金額一齊遮）。純英文嘅結果如果有細楷字（of／and 等連接詞除外）、
+人名有數字、或者包含貨幣代碼（HKD／USD），都當切錯詞。
 
 ---
 
