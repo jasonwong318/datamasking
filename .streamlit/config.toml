@@ -1,0 +1,16 @@
+# 本機工具嘅 Streamlit 設定（喺 repo 根目錄啟動時自動讀取）
+#
+# * 唔收集使用統計：Streamlit 預設會由瀏覽器連去 data.streamlit.io，
+#   同「本地執行、零外連」唔符
+# * 只聽本機：就算漏咗 --server.address 127.0.0.1，同網段嘅人都開唔到
+# * 唔顯示「Deploy」按鈕：呢個工具唔應該部署上雲
+
+[browser]
+gatherUsageStats = false
+
+[server]
+address = "127.0.0.1"
+headless = true
+
+[client]
+toolbarMode = "minimal"

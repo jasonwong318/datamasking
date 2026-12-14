@@ -32,6 +32,13 @@ from dm.errors import failure_reason  # noqa: E402
 from dm.io.base import SUPPORTED_SUFFIXES  # noqa: E402
 from dm.offline import assert_offline_ready  # noqa: E402
 from dm.pipeline import KEEP_FORMAT_WARNING  # noqa: E402
+from dm.user_dictionary import (  # noqa: E402
+    DEFAULT_LABELS,
+    UserDictionary,
+    load_user_dictionary,
+    save_user_dictionary,
+    user_dict_path,
+)
 
 UPLOAD_TYPES = sorted(s.lstrip(".") for s in SUPPORTED_SUFFIXES)
 
@@ -182,7 +189,7 @@ with st.sidebar:
     )
 
 
-tab_mask, tab_restore, tab_vault = st.tabs(["脫敏", "還原", "Vault"])
+tab_mask, tab_restore, tab_vault, tab_dict = st.tabs(["脫敏", "還原", "Vault", "字典"])
 
 # ---------------------------------------------------------------------------
 with tab_mask:
@@ -421,4 +428,95 @@ with tab_vault:
         )
         st.caption(
             "⚠ 呢一頁顯示緊真實名稱。唔好截圖、唔好貼落任何雲端服務。"
+        )
+
+# ---------------------------------------------------------------------------
+# 字典：唔使用記事本改 YAML，儲存後下一次脫敏即時生效
+# ---------------------------------------------------------------------------
+_STARTER_TYPES = ["VENDOR", "EMPLOYEE"]   # 字典係空嘅時候都顯示，方便開始
+
+
+def _lines(value: str) -> list[str]:
+    """每行一個詞。唔用逗號分隔：英文公司名本身有逗號（Co., Ltd）。"""
+    return [line.strip() for line in (value or "").splitlines() if line.strip()]
+
+
+with tab_dict:
+    # 儲存成功後 rerun：清走編輯框狀態，等佢哋由檔案重新載入
+    if st.session_state.pop("flash_dict_saved", None):
+        st.success("已儲存。下一次脫敏就會用新字典（唔使重新啟動）。")
+
+    dict_path = user_dict_path()
+    ud = load_user_dictionary(dict_path)
+    st.caption(
+        "名單入面嘅詞**一定會遮**，而且優先過模型。每行一個詞；"
+        "全名、簡稱、花名要分開寫（例如「星瀚科技有限公司」同「星瀚科技」）。"
+    )
+    st.caption(f"檔案：`{dict_path}` ｜ ⚠ 入面係真實名稱，唔好上傳、唔好截圖。")
+
+    st.subheader("要遮嘅名單")
+    types = list(ud.terms) + [t for t in _STARTER_TYPES if t not in ud.terms]
+    edited: dict[str, list[str]] = {}
+    for entity_type in types:
+        label = ud.label(entity_type)
+        edited[entity_type] = _lines(st.text_area(
+            f"{entity_type} — {label}（代號會係 {entity_type}_001 呢類）",
+            value="\n".join(ud.terms.get(entity_type, [])),
+            key=f"dict_terms_{entity_type}",
+            height=120,
+            help="清空晒再儲存，就會刪走呢個類型",
+        ))
+
+    with st.expander("新增類型", expanded=False):
+        st.caption(
+            "類型名用大楷英文（例如 BOSS、CLIENT、PROJECT），代號會係 BOSS_001。"
+            "常用：" + "、".join(f"{k}（{v}）" for k, v in DEFAULT_LABELS.items())
+        )
+        new_type = st.text_input("類型名", key="dict_new_type").strip()
+        new_label = st.text_input("說明（可留空）", key="dict_new_label").strip()
+        new_terms = _lines(st.text_area("名單（每行一個）", key="dict_new_terms"))
+
+    st.subheader("唔使遮嘅詞")
+    st.caption(
+        "模型成日誤當係名嘅普通詞（例如「信用期」）。加咗之後永遠唔會遮，"
+        "所以唔好加可能係人名嘅字。settings.yaml 入面另有一份內置清單。"
+    )
+    never_mask = _lines(st.text_area(
+        "唔使遮（每行一個）", value="\n".join(ud.never_mask), key="dict_never_mask",
+        height=120,
+    ))
+
+    if st.button("儲存字典", type="primary", key="dict_save"):
+        labels = dict(ud.labels)
+        terms = {t: v for t, v in edited.items()}
+        if new_type or new_terms:
+            if not new_type:
+                new_type = "（未填類型名）"
+            terms[new_type] = terms.get(new_type, []) + [
+                t for t in new_terms if t not in terms.get(new_type, [])
+            ]
+            if new_label:
+                labels[new_type] = new_label
+        candidate = UserDictionary(
+            terms={t: v for t, v in terms.items() if v},
+            labels=labels,
+            never_mask=never_mask,
+        )
+        problems = candidate.problems()
+        if problems:
+            st.error("未儲存，請先修正：\n\n" + "\n".join(f"- {p}" for p in problems))
+        else:
+            save_user_dictionary(candidate, dict_path)
+            _load_masker.clear()   # 下一次脫敏重新載入字典（NER 模型本身有快取，唔會慢）
+            for key in [k for k in st.session_state if str(k).startswith("dict_")]:
+                del st.session_state[key]
+            st.session_state["flash_dict_saved"] = True
+            st.rerun()
+
+    shipped = RecognizerConfig.load(user_dict=None)
+    shipped_count = sum(len(s.get("terms") or []) for s in shipped.term_lists)
+    if shipped_count:
+        st.caption(
+            f"另外 config/custom_recognizers.yaml 有 {shipped_count} 個示範詞"
+            "（虛構資料）一樣會遮；同一個詞以呢度為準。"
         )

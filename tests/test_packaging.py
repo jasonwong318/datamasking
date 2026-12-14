@@ -182,3 +182,18 @@ class TestWindowsScriptEncoding:
             and "Write-Host" not in line
         ]
         assert bad == [], bad
+
+
+class TestStreamlitConfig:
+    """GUI 唔可以有外連（使用統計）同埋只聽本機。"""
+
+    def _config(self) -> str:
+        path = Path(__file__).resolve().parent.parent / ".streamlit" / "config.toml"
+        assert path.exists(), ".streamlit/config.toml 唔見咗"
+        return path.read_text(encoding="utf-8")
+
+    def test_no_usage_stats(self):
+        assert "gatherUsageStats = false" in self._config()
+
+    def test_localhost_only(self):
+        assert 'address = "127.0.0.1"' in self._config()
