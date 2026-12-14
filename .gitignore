@@ -12,6 +12,10 @@
 /output/
 *.db
 
+# ★ 使用者字典：入面係真實名稱（介面「字典」分頁寫入）
+/config/user_dictionary.yaml
+/config/user_dictionary.yaml.tmp
+
 .venv/
 __pycache__/
 *.py[cod]

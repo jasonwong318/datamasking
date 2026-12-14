@@ -25,6 +25,18 @@ PROFILE_EN_MODELS = {
 }
 
 
+# 「用預設使用者字典」嘅標記（``None`` = 唔合併任何使用者字典）
+USE_DEFAULT = object()
+
+
+def _load_user_dict(user_dict: Any):
+    from dm.user_dictionary import UserDictionary, load_user_dictionary, user_dict_path
+
+    if user_dict is None:
+        return UserDictionary()
+    return load_user_dictionary(user_dict_path() if user_dict is USE_DEFAULT else user_dict)
+
+
 @dataclass
 class Policy:
     mask_floor: float = 0.35
@@ -75,7 +87,8 @@ class Settings:
         return PROFILE_EN_MODELS[self.profile]
 
     @classmethod
-    def load(cls, path: str | Path | None = None) -> "Settings":
+    def load(cls, path: str | Path | None = None, user_dict: Any = USE_DEFAULT) -> "Settings":
+        """``user_dict``：使用者字典路徑（預設 config/user_dictionary.yaml；None = 唔合併）。"""
         p = Path(path) if path else DEFAULT_SETTINGS
         raw: dict[str, Any] = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
         paths = raw.get("paths") or {}
@@ -91,7 +104,8 @@ class Settings:
             entities=list(raw.get("entities") or []),
             amount_entities=list(raw.get("amount_entities") or []),
             date_entities=list(raw.get("date_entities", ["DATE_TIME"]) or []),
-            never_mask=list(raw.get("never_mask") or []),
+            never_mask=list(raw.get("never_mask") or [])
+            + _load_user_dict(user_dict).never_mask,
             output_dir=_resolve("output_dir", "output"),
             vault_dir=_resolve("vault_dir", "vault"),
         )
@@ -106,11 +120,18 @@ class RecognizerConfig:
     amount_patterns: list[dict[str, Any]] = field(default_factory=list)
 
     @classmethod
-    def load(cls, path: str | Path | None = None) -> "RecognizerConfig":
+    def load(
+        cls, path: str | Path | None = None, user_dict: Any = USE_DEFAULT
+    ) -> "RecognizerConfig":
+        """``user_dict``：使用者字典路徑（預設 config/user_dictionary.yaml；None = 唔合併）。"""
+        from dm.user_dictionary import merge_term_lists
+
         p = Path(path) if path else DEFAULT_RECOGNIZERS
         raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
         return cls(
-            term_lists=list(raw.get("term_lists") or []),
+            term_lists=merge_term_lists(
+                list(raw.get("term_lists") or []), _load_user_dict(user_dict)
+            ),
             patterns=list(raw.get("patterns") or []),
             amount_patterns=list(raw.get("amount_patterns") or []),
         )

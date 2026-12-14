@@ -5,13 +5,21 @@
 
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
+
+# 使用者字典（config/user_dictionary.yaml）有真實名稱，而且每部機唔同；
+# 測試一律指去一個唔存在嘅路徑，結果先可以重現
+os.environ["DM_USER_DICT"] = str(
+    Path(tempfile.gettempdir()) / "dm-tests-no-user-dictionary" / "none.yaml"
+)
 
 from dm.config import RecognizerConfig, Settings  # noqa: E402
 from dm.vault import Vault  # noqa: E402
